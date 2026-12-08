@@ -3,15 +3,17 @@ import { delaySeconds } from "../core/time";
 import type { StorySceneBackend } from "../rendering/StorySceneBackend";
 import type { AdvCommand } from "../types/AdvRuntime";
 import type { VegaPlayerHandle } from "../web-entry";
+import type { OfflineStageAudio } from "../sound/OfflineStageAudio";
 import { hasStageDialogue, paintStageDialogue, stageSubtitleText } from "./SubtitleOverlay";
 
 type FrameSurface = ReturnType<NonNullable<StorySceneBackend["createFrameCapture"]>>;
 
-/** A forward-running sample transport with its own player, clock, and silent mixer. */
+/** A forward-running sample transport with its own player, clock, and mixer. */
 export class StageTimelineSampler {
   private readonly controller = new AbortController();
   private readonly clock = new StageFrameClock(this.controller.signal);
   private surface?: FrameSurface;
+  private audio?: OfflineStageAudio;
   private playback?: Promise<void>;
   private restoreClock?: () => void;
   private failure?: { error: unknown };
@@ -29,6 +31,7 @@ export class StageTimelineSampler {
     if (!player.SceneRoot.createFrameCapture) throw new Error("Timeline preview is unavailable in this renderer");
     this.restoreClock = player.beginFrameExport(clock);
     const audio = player.SoundManager.beginFrameExport(clock);
+    this.audio = audio;
     this.surface = player.SceneRoot.createFrameCapture(
       { width, height, transparentBackground },
       {
@@ -49,6 +52,10 @@ export class StageTimelineSampler {
 
   get seconds(): number {
     return this.position;
+  }
+
+  monitorAudio(enabled: boolean): void {
+    this.audio?.monitor(enabled);
   }
 
   get subtitleText(): string {
@@ -90,6 +97,7 @@ export class StageTimelineSampler {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.audio?.closeMonitor();
     this.controller.abort();
     await this.playback;
     this.clock.close();

@@ -361,6 +361,7 @@ export class VegaPreviewRuntime {
           const { commandIndex, seconds, source } = request.command;
           const image = await this.sampleTimeline(commandIndex, seconds, operation.signal, source);
           operation.signal.throwIfAborted();
+          this.timelineSampler?.sampler.monitorAudio(request.command.monitorAudio === true);
           this.presentTimelineFrame(image, seconds);
           result = { seconds };
           break;

@@ -41,6 +41,12 @@ export interface OfflineStageSound {
 }
 
 export class OfflineStageAudio {
+  private output?: AudioContext;
+  private readonly playing = new Map<number, {
+    source: AudioBufferSourceNode;
+    gain: GainNode;
+    origin: number;
+  }>();
   private readonly decoder = new OfflineAudioContext(2, 1, sampleRate);
   private readonly sources = new Map<string, Promise<AudioBuffer | undefined>>();
   private readonly entries = new Map<number, OfflineStageSound>();
@@ -51,6 +57,75 @@ export class OfflineStageAudio {
     private readonly clock: StageFrameClock,
     private readonly resources?: StoryResourceResolver,
   ) {}
+
+  /** Follow the frame clock with the same decoded sources and clip envelopes used for export. */
+  monitor(enabled: boolean): void {
+    const time = this.clock.nowSeconds();
+    for (const [id, voice] of this.playing) {
+      const entry = this.entries.get(id);
+      if (enabled && entry && time < entry.end && Math.abs(voice.source.context.currentTime - voice.origin - time) < 0.15)
+        continue;
+      voice.source.stop();
+      voice.gain.disconnect();
+      this.playing.delete(id);
+    }
+    if (!enabled) return;
+    for (const entry of this.entries.values()) {
+      const buffer = entry.buffer;
+      if (!buffer || time < entry.start || time >= entry.end || entry.clip?.muted) continue;
+      const elapsed = time - entry.start;
+      const loopStart = entry.clip?.offsetSeconds ?? 0;
+      const length = buffer.duration - loopStart;
+      if (length <= 0) continue;
+      const output = this.output ??= new AudioContext();
+      if (output.state === "suspended") void output.resume().catch(() => {});
+      const now = output.currentTime;
+      let voice = this.playing.get(entry.playId);
+      if (!voice) {
+        const source = output.createBufferSource();
+        const gain = output.createGain();
+        source.buffer = buffer;
+        source.loop = entry.loop;
+        source.loopStart = loopStart;
+        source.loopEnd = buffer.duration;
+        source.playbackRate.value = entry.rate;
+        if (entry.clip) {
+          const envelope = output.createGain();
+          scheduleAudioClipGain(envelope.gain, entry.clip, now, elapsed, 1);
+          source.connect(envelope).connect(gain);
+        } else source.connect(gain);
+        gain.connect(output.destination);
+        const offset = entry.offset + elapsed * entry.rate;
+        source.start(now, entry.loop ? loopStart + ((offset - loopStart) % length) : offset);
+        voice = { source, gain, origin: now - time };
+        this.playing.set(entry.playId, voice);
+        source.onended = () => {
+          if (this.playing.get(entry.playId)?.source === source) this.playing.delete(entry.playId);
+          gain.disconnect();
+        };
+      }
+      let start = entry.start, initial = entry.gain, target = entry.gain, duration = 0;
+      const valueAt = (at: number) => duration
+        ? initial + (target - initial) * Math.min(1, Math.max(0, (at - start) / duration))
+        : target;
+      for (const point of entry.points) {
+        if (point.time > time) break;
+        initial = valueAt(point.time);
+        start = point.time;
+        target = point.target;
+        duration = point.duration;
+      }
+      voice.gain.gain.setTargetAtTime(valueAt(time), now, 0.005);
+      // Expire playback if the preview stalls or its host stops sending frames.
+      voice.source.stop(now + Math.min(0.5, entry.end - time));
+    }
+  }
+
+  closeMonitor(): void {
+    this.monitor(false);
+    void this.output?.close();
+    this.output = undefined;
+  }
 
   prepare(url: string, video = false): Promise<AudioBuffer | undefined> {
     const key = `${video ? "video" : "audio"}:${url}`;

@@ -192,6 +192,7 @@ export type VegaPreviewCommand =
       readonly name: "stage.timeline-sample";
       readonly commandIndex: number;
       readonly seconds: number;
+      readonly monitorAudio?: boolean;
       readonly source?: { readonly id: string; readonly story: VegaJsonValue };
     }
   | { readonly name: "stage.timeline-clear" }
@@ -409,6 +410,7 @@ const isVegaPreviewCommand = (value: unknown): value is VegaPreviewCommand => {
       return typeof value.offset === "number" && Number.isSafeInteger(value.offset) && value.offset >= 0;
     case "stage.timeline-sample":
       return (
+        (value.monitorAudio === undefined || typeof value.monitorAudio === "boolean") &&
         isCommandIndex(value.commandIndex) &&
         isFiniteNumber(value.seconds) &&
         value.seconds >= 0 &&
