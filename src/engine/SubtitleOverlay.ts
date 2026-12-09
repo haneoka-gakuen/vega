@@ -1,3 +1,5 @@
+import { VEGA_ADV_OPCODE } from "@haneoka/vega-protocol";
+import { iterateAdvCommands } from "../core/AdvCommandTraversal";
 import type { AdvPlayer } from "../core/AdvPlayer";
 
 export interface StageCaption {
@@ -32,10 +34,28 @@ export function stageSubtitleText(player: AdvPlayer): string {
   return [primary, ...(player.SceneRoot.timelineSubtitleText?.() ?? [])].filter(Boolean).join("\n");
 }
 
-export async function paintStageDialogue(context: CanvasRenderingContext2D, player: AdvPlayer): Promise<void> {
-  if (!hasStageDialogue(player)) return;
+export function stagePainter(player: AdvPlayer, subtitles = false) {
+  if (!subtitles && !hasStageCards(player)) {
+    let cards = false;
+    for (const command of iterateAdvCommands(player.story.commands ?? [])) {
+      if (command.command === VEGA_ADV_OPCODE.Location || command.command === VEGA_ADV_OPCODE.ChatWindow) {
+        cards = true;
+        break;
+      }
+    }
+    if (!cards) return;
+  }
+  return (context: CanvasRenderingContext2D) => paintStageDialogue(context, player, !subtitles);
+}
+
+export function hasStageCards(player: AdvPlayer): boolean {
+  return player.state.title.visible || player.state.location.visible || player.state.chat.visible;
+}
+
+export async function paintStageDialogue(context: CanvasRenderingContext2D, player: AdvPlayer, cardsOnly = false): Promise<void> {
+  if (cardsOnly ? !hasStageCards(player) : !hasStageDialogue(player)) return;
   player.syncFramePresentation();
-  if (await player.paintFrameDialogue?.(context)) return;
+  if (await player.paintFrameDialogue?.(context, cardsOnly) || cardsOnly) return;
   const caption = currentStageCaption(player);
   if (caption) paintStageCaption(context, caption);
 }
@@ -90,6 +110,7 @@ export async function addStageCaptionToImage(
   source: string,
   format: "image/png" | "image/jpeg" | "image/webp",
   player: AdvPlayer,
+  cardsOnly = false,
 ): Promise<string> {
   const image = new Image();
   image.src = source;
@@ -100,6 +121,6 @@ export async function addStageCaptionToImage(
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Stage capture is unavailable");
   context.drawImage(image, 0, 0);
-  await paintStageDialogue(context, player);
+  await paintStageDialogue(context, player, cardsOnly);
   return canvas.toDataURL(format, 0.92);
 }

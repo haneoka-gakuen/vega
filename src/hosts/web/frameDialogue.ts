@@ -10,7 +10,7 @@ export function createWebFrameDialogue(host: HTMLElement, signal: AbortSignal) {
   let revision = 0;
   let cached: { key: string; canvas: HTMLCanvasElement } | undefined;
   let observer: MutationObserver | undefined;
-  return async (target: CanvasRenderingContext2D): Promise<boolean> => {
+  return async (target: CanvasRenderingContext2D, cardsOnly = false): Promise<boolean> => {
     signal.throwIfAborted();
     if (!observer) {
       observer = new view.MutationObserver(() => ++revision);
@@ -20,14 +20,14 @@ export function createWebFrameDialogue(host: HTMLElement, signal: AbortSignal) {
     if (observer.takeRecords().length) revision++;
     const { clientWidth: width, clientHeight: height } = host;
     if (width < 1 || height < 1) return false;
-    const layers = [...host.querySelectorAll<HTMLElement>(dialogueMarker)].filter(
+    const layers = [...host.querySelectorAll<HTMLElement>(cardsOnly ? "[data-vega-frame-card]" : dialogueMarker)].filter(
       (element) => !element.hidden && element.getClientRects().length > 0,
     );
     if (!layers.length) return false;
     const scale = Math.min(target.canvas.width / width, target.canvas.height / height);
     const canvasWidth = Math.max(1, Math.round(width * scale));
     const canvasHeight = Math.max(1, Math.round(height * scale));
-    const key = [revision, width, height, canvasWidth, canvasHeight].join("/");
+    const key = [revision, cardsOnly, width, height, canvasWidth, canvasHeight].join("/");
     if (cached?.key !== key) {
       const canvas = await toCanvas(host, {
         width,

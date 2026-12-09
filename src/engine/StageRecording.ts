@@ -1,6 +1,6 @@
 import type { AdvPlayer } from "../core/AdvPlayer";
 import { formatVegaSubRip } from "@haneoka/vega-protocol";
-import { paintStageDialogue, stageSubtitleText } from "./SubtitleOverlay";
+import { stagePainter, stageSubtitleText } from "./SubtitleOverlay";
 import {
   beginAudioEncoding,
   beginFrameEncoding,
@@ -31,9 +31,7 @@ export class StageRecording {
         const encoding = await beginAudioEncoding(audioTrack);
         return new StageRecording(player, encoding, undefined, options.autoAdvance === true);
       }
-      const caption = options.burnSubtitles
-        ? (context: CanvasRenderingContext2D) => paintStageDialogue(context, player)
-        : undefined;
+      const caption = stagePainter(player, options.burnSubtitles);
       const encoder = capture.canvas
         ? await beginFrameEncoding(capture.canvas, audioTrack, options, caption).catch((error: unknown) => {
             if (caption || options.container === "apng" || options.container === "gif" || options.transparentBackground)

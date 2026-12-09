@@ -25,7 +25,7 @@ import { VegaEngine } from "../web-entry";
 import { StageRecording } from "./StageRecording";
 import { FixedStageRecording } from "./FixedStageRecording";
 import { StageTimelineSampler } from "./StageTimelineSampler";
-import { addStageCaptionToImage, hasStageDialogue } from "./SubtitleOverlay";
+import { addStageCaptionToImage, hasStageCards, hasStageDialogue } from "./SubtitleOverlay";
 
 const CAPABILITIES: VegaPreviewCapabilities = Object.freeze({
   commands: [
@@ -120,6 +120,7 @@ export class VegaPreviewRuntime {
   private recording?: StageRecording | FixedStageRecording;
   private timelineSampler?: { key: string; sampler: StageTimelineSampler };
   private timelineFrame?: HTMLCanvasElement;
+  private sampledCommand = 0;
   private readonly scrubFrames = new Map<number, HTMLCanvasElement>();
   private scrubKey = "";
   private sampleSource?: { id: string; story: VegaJsonValue };
@@ -393,6 +394,13 @@ export class VegaPreviewRuntime {
           const aspect = viewport.width > 0 && viewport.height > 0 ? viewport.width / viewport.height : 16 / 9;
           const height = request.command.height ?? Math.round(512 / aspect);
           const format = request.command.format ?? "image/webp";
+          if (this.timelineFrame && request.command.height) {
+            const frame = await this.sampleTimeline(this.sampledCommand, Number(this.timelineFrame.dataset.seconds),
+              operation.signal, this.sampleSource, Math.round(height * aspect), false, !!request.command.burnSubtitles, height);
+            result = { image: frame.toDataURL(format, 0.92) };
+            await this.disposeTimelineSampler(true);
+            break;
+          }
           const image = await scene.capturePreview?.({
             width: request.command.height ? Math.round(height * aspect) : 512,
             height,
@@ -401,8 +409,8 @@ export class VegaPreviewRuntime {
             ...(request.command.height ? { fullResolution: true } : {}),
           });
           if (!image) throw new Error("Stage capture is unavailable");
-          const includeDialogue = request.command.burnSubtitles && hasStageDialogue(player);
-          result = { image: includeDialogue ? await addStageCaptionToImage(image, format, player) : image };
+          const includeDialogue = request.command.burnSubtitles ? hasStageDialogue(player) : hasStageCards(player);
+          result = { image: includeDialogue ? await addStageCaptionToImage(image, format, player, !request.command.burnSubtitles) : image };
           break;
         }
         case "stage.timeline-sample": {
@@ -426,6 +434,7 @@ export class VegaPreviewRuntime {
           this.sampleSource = source;
           operation.signal.throwIfAborted();
           this.timelineSampler?.sampler.monitorAudio(request.command.monitorAudio === true);
+          this.sampledCommand = commandIndex;
           this.presentTimelineFrame(image, seconds);
           result = { seconds, cachedSourceId: source?.id ?? null };
           break;
@@ -682,13 +691,15 @@ export class VegaPreviewRuntime {
     override?: { id: string; story: VegaJsonValue },
     width = 640,
     scrubbing = false,
+    includeDialogue = true,
+    outputHeight?: number,
   ): Promise<HTMLCanvasElement> {
     const source = this.requirePlayer().player;
     const story = (override?.story as unknown as AdvStory | undefined) ?? this.syncedStory;
     if (!story || (!override && !source.story.commands?.[commandIndex]?.commandGroup))
       throw new Error("Select a timeline to preview");
     const decisions = source.exportSeekDecisions();
-    const key = JSON.stringify([this.sceneRevision, override?.id, commandIndex, width, [...decisions]]);
+    const key = JSON.stringify([this.sceneRevision, override?.id, commandIndex, width, outputHeight, includeDialogue, [...decisions]]);
     const current = this.timelineSampler;
     if (key !== this.scrubKey) this.resetScrubFrames(key);
     const cached = scrubbing && this.scrubFrames.get(seconds);
@@ -696,7 +707,7 @@ export class VegaPreviewRuntime {
     if (current?.key === key) {
       try {
         if (current.sampler.seconds > seconds) await current.sampler.rewind(commandIndex, signal);
-        const frame = await current.sampler.captureAt(seconds, signal);
+        const frame = await current.sampler.captureAt(seconds, signal, includeDialogue);
         if (scrubbing) this.rememberScrubFrame(seconds, frame);
         return frame;
       } catch (error) {
@@ -710,7 +721,7 @@ export class VegaPreviewRuntime {
     mount.setAttribute("aria-hidden", "true");
     const viewport = source.state.viewport;
     const aspect = viewport.width > 0 && viewport.height > 0 ? viewport.width / viewport.height : 16 / 9;
-    const height = Math.max(90, Math.min(1920, Math.round(width / aspect)));
+    const height = outputHeight ?? Math.max(90, Math.min(1920, Math.round(width / aspect)));
     Object.assign(mount.style, {
       position: "fixed",
       left: "-200vw",
@@ -738,7 +749,7 @@ export class VegaPreviewRuntime {
       const command = player.player.story.commands?.[commandIndex];
       if (!command?.commandGroup) throw new Error("Select a timeline to preview");
       sampler.start(command, width, height);
-      const image = await sampler.captureAt(seconds, signal);
+      const image = await sampler.captureAt(seconds, signal, includeDialogue);
       this.timelineSampler = { key, sampler };
       if (scrubbing) this.rememberScrubFrame(seconds, image);
       return image;

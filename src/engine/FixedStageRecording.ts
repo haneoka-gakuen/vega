@@ -5,7 +5,7 @@ import type { StorySceneBackend } from "../rendering/StorySceneBackend";
 import type { OfflineStageAudio } from "../sound/OfflineStageAudio";
 import { formatVegaSubRip } from "@haneoka/vega-protocol";
 import { beginFixedStageEncoding, type FixedStageEncoder, type StageVideoOptions } from "./StageEncoding";
-import { paintStageDialogue, stageSubtitleText } from "./SubtitleOverlay";
+import { stagePainter, stageSubtitleText } from "./SubtitleOverlay";
 
 type FrameSurface = ReturnType<NonNullable<StorySceneBackend["createFrameCapture"]>>;
 type FrameProgress = (frame: number, seconds: number, phase: "render" | "mix") => void;
@@ -50,7 +50,7 @@ export class FixedStageRecording {
       recording.encoder = await beginFixedStageEncoding(
         recording.surface.canvas,
         options,
-        options.burnSubtitles ? (context) => paintStageDialogue(context, player) : undefined,
+        stagePainter(player, options.burnSubtitles),
       );
       return recording;
     } catch (error) {

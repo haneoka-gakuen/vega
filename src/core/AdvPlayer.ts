@@ -764,7 +764,7 @@ function firstOpeningPlayableBgm(commands: AdvCommand[]) {
 
 export class AdvPlayer {
   readonly executionDriver?: VegaExecutionDriver;
-  readonly paintFrameDialogue?: (context: CanvasRenderingContext2D) => Promise<boolean>;
+  readonly paintFrameDialogue?: (context: CanvasRenderingContext2D, cardsOnly?: boolean) => Promise<boolean>;
   private frameExportClock?: StageFrameClock;
   private readonly captionClocks = new Map<"title" | "location", { start: number; offset: number; rate: number; duration: number }>();
 

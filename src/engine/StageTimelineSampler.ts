@@ -4,7 +4,7 @@ import type { StorySceneBackend } from "../rendering/StorySceneBackend";
 import type { AdvCommand } from "../types/AdvRuntime";
 import type { VegaPlayerHandle } from "../web-entry";
 import type { OfflineStageAudio } from "../sound/OfflineStageAudio";
-import { hasStageDialogue, paintStageDialogue, stageSubtitleText } from "./SubtitleOverlay";
+import { hasStageCards, hasStageDialogue, paintStageDialogue, stageSubtitleText } from "./SubtitleOverlay";
 
 type FrameSurface = ReturnType<NonNullable<StorySceneBackend["createFrameCapture"]>>;
 
@@ -80,7 +80,7 @@ export class StageTimelineSampler {
     const error = this.handle.player.state.error;
     if (error) throw new Error(error);
     await surface.capture();
-    if (!includeDialogue || !hasStageDialogue(this.handle.player)) return surface.canvas;
+    if (includeDialogue ? !hasStageDialogue(this.handle.player) : !hasStageCards(this.handle.player)) return surface.canvas;
     const canvas = (this.overlay ??= this.mount.ownerDocument.createElement("canvas"));
     if (canvas.width !== surface.canvas.width) canvas.width = surface.canvas.width;
     if (canvas.height !== surface.canvas.height) canvas.height = surface.canvas.height;
@@ -88,7 +88,7 @@ export class StageTimelineSampler {
     if (!context) throw new Error("Stage capture is unavailable");
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(surface.canvas, 0, 0);
-    await paintStageDialogue(context, this.handle.player);
+    await paintStageDialogue(context, this.handle.player, !includeDialogue);
     return canvas;
   }
 
