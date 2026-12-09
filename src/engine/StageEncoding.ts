@@ -77,6 +77,7 @@ export async function beginFixedStageEncoding(
   canvas: HTMLCanvasElement,
   options: StageVideoOptions,
   paint?: FrameDialoguePainter,
+  includeAudio = true,
 ): Promise<FixedStageEncoder> {
   const { surface, draw } = captionSurface(canvas, paint);
   const { container = "webm", fps, width, height } = options;
@@ -120,7 +121,7 @@ export async function beginFixedStageEncoding(
   if (!codec) throw new Error("Video recording unavailable");
   const audioCodec =
     container === "webm" ? "opus" : (await canEncodeAudio("aac")) ? "aac" : container === "mov" ? "pcm-s16" : "opus";
-  if (!(await canEncodeAudio(audioCodec))) throw new Error("Audio export encoder is unavailable");
+  if (includeAudio && !(await canEncodeAudio(audioCodec))) throw new Error("Audio export encoder is unavailable");
   const target = new BufferTarget();
   target.onwrite = (_start, end) => {
     if (end > maximumBytes) throw new Error("Recording size limit reached");
@@ -135,9 +136,9 @@ export async function beginFixedStageEncoding(
     target,
   });
   const video = new CanvasSource(surface, { codec, bitrate, alpha });
-  const audio = new AudioBufferSource({ codec: audioCodec, bitrate: 192_000 });
+  const audio = includeAudio ? new AudioBufferSource({ codec: audioCodec, bitrate: 192_000 }) : undefined;
   output.addVideoTrack(video, { frameRate: fps });
-  output.addAudioTrack(audio);
+  if (audio) output.addAudioTrack(audio);
   await output.start();
   return {
     async add(time) {
@@ -145,8 +146,10 @@ export async function beginFixedStageEncoding(
       return video.add(time, 1 / fps, { keyFrame: time === 0 });
     },
     async finish(_duration, buffer) {
-      if (!buffer) throw new Error("Audio export produced no samples");
-      await audio.add(buffer);
+      if (audio) {
+        if (!buffer) throw new Error("Audio export produced no samples");
+        await audio.add(buffer);
+      }
       await output.finalize();
       if (!target.buffer?.byteLength) throw new Error("Video recording produced no frames");
       return new Blob([target.buffer], { type: output.format.mimeType });

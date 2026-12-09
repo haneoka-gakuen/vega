@@ -20,6 +20,7 @@ export default defineConfig({
       input: {
         index: source("index.ts"),
         audio: source("audio-entry.ts"),
+        encoding: source("encoding-entry.ts"),
         engine: source("engine-entry.ts"),
         web: source("web-entry.ts"),
         "web-ui": source("web-ui-entry.ts"),

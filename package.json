@@ -49,6 +49,11 @@
       "import": "./dist/runtime.js",
       "default": "./dist/runtime.js"
     },
+    "./encoding": {
+      "types": "./dist/encoding-entry.d.ts",
+      "import": "./dist/encoding.js",
+      "default": "./dist/encoding.js"
+    },
     "./audio": {
       "types": "./dist/audio-entry.d.ts",
       "import": "./dist/audio.js",
