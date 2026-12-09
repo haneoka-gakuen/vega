@@ -31,6 +31,7 @@ const CAPABILITIES: VegaPreviewCapabilities = Object.freeze({
   commands: [
     "runtime.load",
     "runtime.play",
+    "runtime.route-answer",
     "runtime.pause",
     "runtime.seek",
     "runtime.snapshot",
@@ -118,7 +119,16 @@ export class VegaPreviewRuntime {
   private disposed = false;
   private recording?: StageRecording | FixedStageRecording;
   private timelineSampler?: { key: string; sampler: StageTimelineSampler };
-  private timelineFrame?: HTMLImageElement;
+  private timelineFrame?: HTMLCanvasElement;
+  private readonly scrubFrames = new Map<number, HTMLCanvasElement>();
+  private scrubKey = "";
+  private sampleSource?: { id: string; story: VegaJsonValue };
+  private pendingAnswer?: {
+    prompt: NonNullable<VegaPreviewStageSnapshot["execution"]["pendingAnswer"]>;
+    answer(value: string | number): void;
+    cancel(): void;
+  };
+  private dispatch: { ordinal: number; commandIndex: number } | null = null;
   private timelineGeneration = 0;
   private activeTimelineSample?: AbortController;
 
@@ -158,6 +168,7 @@ export class VegaPreviewRuntime {
   dispose(): Promise<void> {
     if (this.disposal) return this.disposal;
     this.acceptingRequests = false;
+    this.pendingAnswer?.cancel();
     this.activeOperation?.abort();
     this.port.removeEventListener("message", this.onMessage);
     const pending = this.operationTail;
@@ -216,6 +227,7 @@ export class VegaPreviewRuntime {
       this.clearTimelineFrame();
     }
     if (replacing) {
+      this.pendingAnswer?.cancel();
       this.stateEventGeneration += 1;
       this.replacingRevision = request.revision;
       this.player?.player.pause();
@@ -250,7 +262,35 @@ export class VegaPreviewRuntime {
           if (!loaded) return this.respond(request, { status: "superseded" });
           if (request.command.choiceRoute) {
             const player = this.requirePlayer().player;
-            player.setPreviewChoiceRoute(request.command.choiceRoute);
+            player.setPreviewChoiceRoute(
+              request.command.choiceRoute,
+              request.command.interactiveRoute
+                ? (prompt, signal) =>
+                    new Promise((resolve, reject) => {
+                      this.pendingAnswer?.cancel();
+                      const clear = () => {
+                        signal.removeEventListener("abort", cancel);
+                        this.pendingAnswer = undefined;
+                        this.scheduleStateEvent();
+                      };
+                      const cancel = () => {
+                        clear();
+                        reject(new DOMException("Route closed", "AbortError"));
+                      };
+                      this.pendingAnswer = {
+                        prompt,
+                        answer: (value) => {
+                          clear();
+                          resolve(value);
+                        },
+                        cancel,
+                      };
+                      signal.addEventListener("abort", cancel, { once: true });
+                      if (signal.aborted) cancel();
+                      else this.scheduleStateEvent();
+                    })
+                : undefined,
+            );
             if (!player.Model.isAutoPlay) player.toggleAuto();
           }
           break;
@@ -299,6 +339,17 @@ export class VegaPreviewRuntime {
           await handle.player.executePreviewCommands(commands, operation.signal);
           result = { executedCommands: commands.length, label: request.command.label ?? "" };
           this.scheduleStateEvent();
+          break;
+        }
+        case "runtime.route-answer": {
+          const pending = this.pendingAnswer;
+          const { commandIndex, visit, value } = request.command;
+          if (!pending || pending.prompt.commandIndex !== commandIndex || pending.prompt.visit !== visit)
+            throw new Error("The export route is missing a visit");
+          if (pending.prompt.options && (typeof value !== "number" || !pending.prompt.options.includes(value)))
+            throw new Error("The saved choice is unavailable");
+          pending.answer(value);
+          result = {};
           break;
         }
         case "runtime.play":
@@ -358,12 +409,25 @@ export class VegaPreviewRuntime {
           if (timelineGeneration !== this.timelineGeneration) return this.respond(request, { status: "superseded" });
           if (this.recording) throw new Error("The stage is busy");
           this.activeTimelineSample = operation;
-          const { commandIndex, seconds, source } = request.command;
-          const image = await this.sampleTimeline(commandIndex, seconds, operation.signal, source);
+          const { commandIndex, seconds, cachedSourceId, previewWidth } = request.command;
+          if (cachedSourceId && this.sampleSource?.id !== cachedSourceId) {
+            result = { sourceMissing: true };
+            break;
+          }
+          const source = cachedSourceId ? this.sampleSource : request.command.source;
+          const image = await this.sampleTimeline(
+            commandIndex,
+            seconds,
+            operation.signal,
+            source,
+            previewWidth,
+            !request.command.monitorAudio,
+          );
+          this.sampleSource = source;
           operation.signal.throwIfAborted();
           this.timelineSampler?.sampler.monitorAudio(request.command.monitorAudio === true);
           this.presentTimelineFrame(image, seconds);
-          result = { seconds };
+          result = { seconds, cachedSourceId: source?.id ?? null };
           break;
         }
         case "stage.timeline-clear": {
@@ -518,6 +582,7 @@ export class VegaPreviewRuntime {
 
     const previous = this.player;
     this.player = next;
+    this.dispatch = null;
     this.syncedStory = story;
     this.sceneId = scene.sceneId;
     this.sceneRevision = scene.sceneRevision;
@@ -542,7 +607,11 @@ export class VegaPreviewRuntime {
   }
 
   private async disposeTimelineSampler(preserveFrame = false): Promise<void> {
-    if (!preserveFrame) this.clearTimelineFrame();
+    if (!preserveFrame) {
+      this.resetScrubFrames("");
+      this.sampleSource = undefined;
+      this.clearTimelineFrame();
+    }
     const current = this.timelineSampler;
     this.timelineSampler = undefined;
     await current?.sampler.dispose();
@@ -553,10 +622,10 @@ export class VegaPreviewRuntime {
     this.timelineFrame = undefined;
   }
 
-  private presentTimelineFrame(image: string, seconds: number): void {
+  private presentTimelineFrame(image: HTMLCanvasElement, seconds: number): void {
     if (!this.timelineFrame) {
-      const frame = this.mount.ownerDocument.createElement("img");
-      frame.alt = "";
+      const frame = this.mount.ownerDocument.createElement("canvas");
+      frame.setAttribute("aria-hidden", "true");
       frame.className = "vega-timeline-frame";
       Object.assign(frame.style, {
         position: "absolute",
@@ -572,7 +641,38 @@ export class VegaPreviewRuntime {
       this.timelineFrame = frame;
     }
     this.timelineFrame.dataset.seconds = String(seconds);
-    this.timelineFrame.src = image;
+    const frame = this.timelineFrame;
+    if (frame.width !== image.width) frame.width = image.width;
+    if (frame.height !== image.height) frame.height = image.height;
+    const context = frame.getContext("2d");
+    if (!context) throw new Error("Stage capture is unavailable");
+    context.clearRect(0, 0, frame.width, frame.height);
+    context.drawImage(image, 0, 0);
+  }
+
+  private resetScrubFrames(key: string): void {
+    this.scrubKey = key;
+    for (const frame of this.scrubFrames.values()) frame.width = 0;
+    this.scrubFrames.clear();
+  }
+
+  private rememberScrubFrame(seconds: number, image: HTMLCanvasElement): void {
+    // Cache only deliberate seeks. Playback streams directly to the monitor.
+    const limit = Math.floor((16 * 1024 * 1024) / Math.max(1, image.width * image.height * 4));
+    if (!limit) return;
+    let frame: HTMLCanvasElement | undefined;
+    if (this.scrubFrames.size >= limit) {
+      const oldest = this.scrubFrames.keys().next().value!;
+      frame = this.scrubFrames.get(oldest);
+      this.scrubFrames.delete(oldest);
+    }
+    frame ??= this.mount.ownerDocument.createElement("canvas");
+    frame.width = image.width;
+    frame.height = image.height;
+    const context = frame.getContext("2d");
+    if (!context) return;
+    context.drawImage(image, 0, 0);
+    this.scrubFrames.set(seconds, frame);
   }
 
   private async sampleTimeline(
@@ -580,23 +680,37 @@ export class VegaPreviewRuntime {
     seconds: number,
     signal: AbortSignal,
     override?: { id: string; story: VegaJsonValue },
-  ): Promise<string> {
+    width = 640,
+    scrubbing = false,
+  ): Promise<HTMLCanvasElement> {
     const source = this.requirePlayer().player;
     const story = (override?.story as unknown as AdvStory | undefined) ?? this.syncedStory;
     if (!story || (!override && !source.story.commands?.[commandIndex]?.commandGroup))
       throw new Error("Select a timeline to preview");
     const decisions = source.exportSeekDecisions();
-    const key = JSON.stringify([this.sceneRevision, override?.id, commandIndex, [...decisions]]);
+    const key = JSON.stringify([this.sceneRevision, override?.id, commandIndex, width, [...decisions]]);
     const current = this.timelineSampler;
-    if (current?.key === key && current.sampler.seconds <= seconds) return current.sampler.sample(seconds, signal);
+    if (key !== this.scrubKey) this.resetScrubFrames(key);
+    const cached = scrubbing && this.scrubFrames.get(seconds);
+    if (cached) return cached;
+    if (current?.key === key) {
+      try {
+        if (current.sampler.seconds > seconds) await current.sampler.rewind(commandIndex, signal);
+        const frame = await current.sampler.captureAt(seconds, signal);
+        if (scrubbing) this.rememberScrubFrame(seconds, frame);
+        return frame;
+      } catch (error) {
+        await this.disposeTimelineSampler(true);
+        throw error;
+      }
+    }
     await this.disposeTimelineSampler(true);
     signal.throwIfAborted();
     const mount = this.mount.ownerDocument.createElement("div");
     mount.setAttribute("aria-hidden", "true");
     const viewport = source.state.viewport;
     const aspect = viewport.width > 0 && viewport.height > 0 ? viewport.width / viewport.height : 16 / 9;
-    const width = 640,
-      height = Math.max(160, Math.min(640, Math.round(width / aspect)));
+    const height = Math.max(90, Math.min(1920, Math.round(width / aspect)));
     Object.assign(mount.style, {
       position: "fixed",
       left: "-200vw",
@@ -624,8 +738,9 @@ export class VegaPreviewRuntime {
       const command = player.player.story.commands?.[commandIndex];
       if (!command?.commandGroup) throw new Error("Select a timeline to preview");
       sampler.start(command, width, height);
-      const image = await sampler.sample(seconds, signal);
+      const image = await sampler.captureAt(seconds, signal);
       this.timelineSampler = { key, sampler };
+      if (scrubbing) this.rememberScrubFrame(seconds, image);
       return image;
     } catch (error) {
       if (sampler) await sampler.dispose();
@@ -637,6 +752,10 @@ export class VegaPreviewRuntime {
   private observeExecutionBoundary(handle: VegaPlayerHandle, boundary: AdvPlayerExecutionBoundary): void {
     if (this.player !== handle || this.disposed) return;
     if (this.recording instanceof FixedStageRecording) return;
+    if (boundary.phase === "started") {
+      this.skipBreakpointOnce = null;
+      this.dispatch = { ordinal: (this.dispatch?.ordinal ?? -1) + 1, commandIndex: boundary.commandIndex };
+    }
     if (boundary.phase === "before") {
       if (this.skipBreakpointOnce === boundary.commandIndex) {
         this.skipBreakpointOnce = null;
@@ -749,6 +868,8 @@ export class VegaPreviewRuntime {
         finished: handle.player.state.finished,
         seeking: handle.player.state.seeking,
         pausedBoundaryIndex: this.pausedBoundaryIndex,
+        dispatch: this.dispatch,
+        pendingAnswer: this.pendingAnswer?.prompt ?? null,
         breakpoints: this.breakpointResult().breakpoints,
       },
       variables: snapshotState(narrative.variables),

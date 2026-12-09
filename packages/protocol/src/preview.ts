@@ -79,6 +79,13 @@ export interface VegaPreviewExecutionSnapshot {
   readonly finished: boolean;
   readonly seeking: boolean;
   readonly pausedBoundaryIndex: number | null;
+  readonly pendingAnswer?: {
+    commandIndex: number;
+    visit: number;
+    unavailable: boolean;
+    options?: readonly number[];
+  } | null;
+  readonly dispatch?: { readonly ordinal: number; readonly commandIndex: number } | null;
   readonly breakpoints: readonly number[];
 }
 
@@ -100,6 +107,7 @@ export const VEGA_PREVIEW_COMMAND_NAMES = Object.freeze([
   "runtime.load",
   "runtime.patch",
   "runtime.play",
+  "runtime.route-answer",
   "runtime.pause",
   "runtime.seek",
   "runtime.snapshot",
@@ -153,9 +161,16 @@ export type VegaPreviewCommand =
       readonly story: VegaJsonValue;
       readonly commandIndex?: number;
       readonly choiceRoute?: readonly VegaPreviewRouteDecision[];
+      readonly interactiveRoute?: boolean;
     }
   | { readonly name: "runtime.patch"; readonly patch: readonly VegaJsonPatch[] }
   | { readonly name: "runtime.play" }
+  | {
+      readonly name: "runtime.route-answer";
+      readonly commandIndex: number;
+      readonly visit: number;
+      readonly value: string | number;
+    }
   | { readonly name: "runtime.pause" }
   | { readonly name: "runtime.seek"; readonly commandIndex: number }
   | { readonly name: "runtime.snapshot" }
@@ -193,6 +208,8 @@ export type VegaPreviewCommand =
       readonly commandIndex: number;
       readonly seconds: number;
       readonly monitorAudio?: boolean;
+      readonly cachedSourceId?: string;
+      readonly previewWidth?: number;
       readonly source?: { readonly id: string; readonly story: VegaJsonValue };
     }
   | { readonly name: "stage.timeline-clear" }
@@ -339,8 +356,16 @@ export const isVegaPreviewIdentity = (value: unknown): value is VegaPreviewIdent
 const isVegaPreviewCommand = (value: unknown): value is VegaPreviewCommand => {
   if (!isRecord(value) || typeof value.name !== "string") return false;
   switch (value.name) {
+    case "runtime.route-answer":
+      return (
+        isCommandIndex(value.commandIndex) &&
+        isCommandIndex(value.visit) &&
+        value.visit > 0 &&
+        (typeof value.value === "string" || isFiniteNumber(value.value))
+      );
     case "runtime.load":
       return (
+        (value.interactiveRoute === undefined || typeof value.interactiveRoute === "boolean") &&
         isRecord(value.story) &&
         (value.commandIndex === undefined || isCommandIndex(value.commandIndex)) &&
         (value.choiceRoute === undefined ||
@@ -410,6 +435,10 @@ const isVegaPreviewCommand = (value: unknown): value is VegaPreviewCommand => {
       return typeof value.offset === "number" && Number.isSafeInteger(value.offset) && value.offset >= 0;
     case "stage.timeline-sample":
       return (
+        (value.cachedSourceId === undefined ||
+          (isNonEmptyString(value.cachedSourceId) && value.source === undefined)) &&
+        (value.previewWidth === undefined ||
+          (isFiniteNumber(value.previewWidth) && value.previewWidth >= 160 && value.previewWidth <= 1920)) &&
         (value.monitorAudio === undefined || typeof value.monitorAudio === "boolean") &&
         isCommandIndex(value.commandIndex) &&
         isFiniteNumber(value.seconds) &&

@@ -8,6 +8,7 @@ import { AdvCommandService } from "./AdvCommandService";
 import type { AdvCommandContext } from "./AdvCommandService";
 import {
   ADV_DIALOGUE_TIMING,
+  chatTypingUnitSeconds,
   isVegaNativeOpcode,
   isVegaExtensionOpcode,
   isVegaCommandType,
@@ -1063,7 +1064,7 @@ export class AdvPlayer {
     for (const registration of createVegaSystemCommands({
       store: this.narrativeStore,
       input: (request) => {
-        if (this.previewChoiceRoute) return Promise.resolve(this.nextRouteAnswer());
+        if (this.previewChoiceRoute) return Promise.resolve(this.nextRouteAnswer(request.signal));
         if (!narrativeInput) throw new ReferenceError("Vega Input command requires an input provider");
         return narrativeInput(request);
       },
@@ -3057,14 +3058,21 @@ export class AdvPlayer {
   }
 
   private previewChoiceRoute?: Map<number, { values: readonly (number | string)[]; visit: number }>;
-  setPreviewChoiceRoute(entries: readonly VegaPreviewRouteDecision[]): void {
+  private askRoute?: (prompt: { commandIndex: number; visit: number; unavailable: boolean; options?: number[] }, signal: AbortSignal) => Promise<number | string>;
+
+  setPreviewChoiceRoute(entries: readonly VegaPreviewRouteDecision[], ask?: AdvPlayer["askRoute"]): void {
+    this.askRoute = ask;
     this.previewChoiceRoute = new Map(entries.map((entry) => [entry.commandIndex, { values: entry.values, visit: 0 }]));
   }
 
-  private nextRouteAnswer(): number | string {
-    const entry = this.previewChoiceRoute?.get(this.state.commandIndex - 1);
-    if (!entry || entry.visit >= entry.values.length) throw new Error("The export route is missing a visit");
-    return entry.values[entry.visit++]!;
+  private nextRouteAnswer(signal = this.abortController.signal, options?: number[]): number | string | Promise<number | string> {
+    const commandIndex = this.state.commandIndex - 1;
+    const entry = this.previewChoiceRoute!.get(commandIndex) ?? { values: [], visit: 0 };
+    this.previewChoiceRoute!.set(commandIndex, entry);
+    const answer = entry.values[entry.visit++];
+    if (answer !== undefined && (!options || (typeof answer === "number" && options.includes(answer)))) return answer;
+    if (this.askRoute) return this.askRoute({ commandIndex, visit: entry.visit, unavailable: answer !== undefined, ...(options ? { options } : {}) }, signal);
+    throw new Error(answer === undefined ? "The export route is missing a visit" : "The saved choice is unavailable");
   }
 
   choose(key: unknown) {
@@ -3366,6 +3374,7 @@ export class AdvPlayer {
     ctx: AdvCommandContext,
     signal: AbortSignal,
     immediate = false,
+    window?: AdvCommand["timelineSourceWindow"],
   ): Promise<number> {
     this.cancelChatTyping();
     ctx.state.chat.typingLang = lang;
@@ -3389,6 +3398,7 @@ export class AdvPlayer {
     const characterDelay =
       ADV_CHAT_TYPING_DELAY_SECONDS / Math.max(ctx.Model.getCurrentSpeedRate(), ADV_CHAT_MIN_PLAYBACK_SPEED);
     let previousPrefix = this.textMetrics.sliceVisible(text, 0, "adv");
+    let sourceTime = 0, previousAt = 0;
     const ownsTyping = () =>
       !signal.aborted && generation === this.chatTypingGeneration && visibleChatMemory(ctx, memoryId);
     try {
@@ -3404,6 +3414,18 @@ export class AdvPlayer {
           characterOffset = end + 1;
         }
         const character = String.fromCodePoint(prefix.codePointAt(characterOffset) ?? 0);
+        if (window) {
+          const at = Math.max(0, (sourceTime - window.offsetSeconds) / window.playbackRate);
+          const next = Math.min(at, window.durationSeconds);
+          if (next > previousAt) await this.delayPlaybackSeconds(next - previousAt, signal);
+          if (at >= window.durationSeconds) return units - 1;
+          if (finished || !ownsTyping()) break;
+          previousAt = at;
+          sourceTime += chatTypingUnitSeconds(character);
+          previousPrefix = prefix;
+          ctx.state.chat.typing = prefix;
+          continue;
+        }
         previousPrefix = prefix;
         ctx.state.chat.typing = prefix;
         await this.waitForChatTypingUpdate(signal);
@@ -3417,6 +3439,8 @@ export class AdvPlayer {
           } while (!finished && ownsTyping() && this.playbackSeconds() < until);
         }
       }
+      if (window && !finished && ownsTyping() && window.durationSeconds > previousAt)
+        await this.delayPlaybackSeconds(window.durationSeconds - previousAt, signal);
       if (!finished && ownsTyping()) ctx.state.chat.typing = text;
       return total;
     } finally {
@@ -5259,7 +5283,10 @@ export class AdvPlayer {
       if (ctx.Model.shouldShortCut) return;
       const choiceIndex = choiceInteger(param(cmd, 0), "choiceIndex");
       const choices = choiceItems(cmd, choiceIndex, this.narrativeStore.variables, localizedText);
-      const answer = this.previewChoiceRoute ? this.nextRouteAnswer() : undefined;
+      const pending = this.previewChoiceRoute
+        ? this.nextRouteAnswer(signal, choices.filter((item) => item.enabled !== false).map((item) => item.record.choiceValue))
+        : undefined;
+      const answer = pending instanceof Promise ? await pending : pending;
       const routeChoice =
         answer === undefined
           ? undefined
@@ -5495,7 +5522,7 @@ export class AdvPlayer {
           iconAssetName: iconAsset,
           iconChatId: senderChatId,
         });
-        if (!ctx.Model.shouldShortCut && !cmd.timelineAudioMuted) {
+        if (!ctx.Model.shouldShortCut && !cmd.timelineAudioMuted && !cmd.timelineSourceWindow?.offsetSeconds) {
           const sound = chatSound(ctx.state.chat.chatId, "message", cmd.chatSound);
           if (sound && !ctx.Loader.isMissingMedia(sound.playableUrl)) ctx.SoundManager.playSe(sound);
         }
@@ -5535,8 +5562,9 @@ export class AdvPlayer {
           ctx,
           signal || this.abortController.signal,
           cmd.timelineReplayImmediate,
+          cmd.timelineSourceWindow,
         );
-        if (ctx.Model.shouldShortCut) return;
+        if (ctx.Model.shouldShortCut || cmd.timelineSourceWindow) return;
         if (cmd.noWait) return;
         await this.waitForChatRead(typedLength, 0, signal || this.abortController.signal);
       });
@@ -5598,7 +5626,7 @@ export class AdvPlayer {
           iconAssetName: iconAsset,
           iconChatId: senderChatId,
         });
-        if (!ctx.Model.shouldShortCut && !cmd.timelineAudioMuted) {
+        if (!ctx.Model.shouldShortCut && !cmd.timelineAudioMuted && !cmd.timelineSourceWindow?.offsetSeconds) {
           const sound = chatSound(ctx.state.chat.chatId, "message", cmd.chatSound);
           if (sound && !ctx.Loader.isMissingMedia(sound.playableUrl)) ctx.SoundManager.playSe(sound);
         }

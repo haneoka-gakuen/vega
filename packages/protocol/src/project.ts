@@ -273,3 +273,15 @@ const parseJson = (source: string): unknown => {
 function fail(path: string, message: string): never {
   throw new VegaProjectParseError(path, message);
 }
+
+/** Prefer an authored label in the current scene. Explicit scene keys always retain their namespace. */
+export function resolveVegaTargetKey(
+  value: string,
+  sceneId: string,
+  scenes: ReadonlyMap<string, string>,
+  labels: ReadonlySet<string>,
+): string {
+  if (value.startsWith("vega:scene:") || value.startsWith("vega:command:")) return value;
+  if (!labels.has(value) && scenes.has(value)) return scenes.get(value)!;
+  return "vega:command:" + encodeURIComponent(sceneId) + ":" + encodeURIComponent(value);
+}

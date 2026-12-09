@@ -534,9 +534,9 @@ export class AdvSoundManager {
     else await this.audioClips.prepare(clip);
   }
 
-  beginFrameExport(clock: StageFrameClock): OfflineStageAudio {
+  beginFrameExport(clock: StageFrameClock, retainMix = true): OfflineStageAudio {
     this.suspendForSeek();
-    const mixer = new OfflineStageAudio(clock, this.resources);
+    const mixer = new OfflineStageAudio(clock, this.resources, retainMix);
     this.exportAudio = { clock, mixer };
     return mixer;
   }

@@ -10,9 +10,10 @@ type FrameSurface = ReturnType<NonNullable<StorySceneBackend["createFrameCapture
 
 /** A forward-running sample transport with its own player, clock, and mixer. */
 export class StageTimelineSampler {
-  private readonly controller = new AbortController();
-  private readonly clock = new StageFrameClock(this.controller.signal);
+  private controller = new AbortController();
+  private clock = new StageFrameClock(this.controller.signal);
   private surface?: FrameSurface;
+  private overlay?: HTMLCanvasElement;
   private audio?: OfflineStageAudio;
   private playback?: Promise<void>;
   private restoreClock?: () => void;
@@ -30,7 +31,7 @@ export class StageTimelineSampler {
     const { clock, controller } = this;
     if (!player.SceneRoot.createFrameCapture) throw new Error("Timeline preview is unavailable in this renderer");
     this.restoreClock = player.beginFrameExport(clock);
-    const audio = player.SoundManager.beginFrameExport(clock);
+    const audio = player.SoundManager.beginFrameExport(clock, false);
     this.audio = audio;
     this.surface = player.SceneRoot.createFrameCapture(
       { width, height, transparentBackground },
@@ -62,10 +63,6 @@ export class StageTimelineSampler {
     return stageSubtitleText(this.handle.player);
   }
 
-  async sample(seconds: number, signal: AbortSignal): Promise<string> {
-    return (await this.captureAt(seconds, signal)).toDataURL("image/webp", 0.88);
-  }
-
   async captureAt(seconds: number, signal: AbortSignal, includeDialogue = true): Promise<HTMLCanvasElement> {
     const surface = this.surface;
     if (!surface || this.disposed || seconds < this.position) throw new Error("Timeline preview is unavailable");
@@ -84,30 +81,63 @@ export class StageTimelineSampler {
     if (error) throw new Error(error);
     await surface.capture();
     if (!includeDialogue || !hasStageDialogue(this.handle.player)) return surface.canvas;
-    const canvas = this.mount.ownerDocument.createElement("canvas");
-    canvas.width = surface.canvas.width;
-    canvas.height = surface.canvas.height;
+    const canvas = (this.overlay ??= this.mount.ownerDocument.createElement("canvas"));
+    if (canvas.width !== surface.canvas.width) canvas.width = surface.canvas.width;
+    if (canvas.height !== surface.canvas.height) canvas.height = surface.canvas.height;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Stage capture is unavailable");
+    context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(surface.canvas, 0, 0);
     await paintStageDialogue(context, this.handle.player);
     return canvas;
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return;
-    this.disposed = true;
+  private async stopCapture(): Promise<void> {
     this.audio?.closeMonitor();
+    // A paused frame clock cannot complete dialogue waits or scene tweens.
+    // Release their owners before joining the command group.
+    if (this.playback) this.handle.player.unblockForSeek();
     this.controller.abort();
     await this.playback;
     this.clock.close();
     this.surface?.dispose();
     this.handle.player.SoundManager.endFrameExport();
     this.restoreClock?.();
+    this.playback = undefined;
+    this.surface = undefined;
+    this.audio = undefined;
+    this.restoreClock = undefined;
+  }
+
+  /** Retain loaded models and textures while restoring the original shared stage. */
+  async rewind(commandIndex: number, signal: AbortSignal): Promise<void> {
+    const { player } = this.handle;
+    const command = player.story.commands?.[commandIndex];
+    if (!command?.commandGroup || !this.surface) throw new Error("Select a timeline to preview");
+    const { width, height } = this.surface.canvas;
+    await this.stopCapture();
+    signal.throwIfAborted();
+    await player.replayFromStartTo(commandIndex);
+    signal.throwIfAborted();
+    this.controller = new AbortController();
+    this.clock = new StageFrameClock(this.controller.signal);
+    this.position = 0;
+    this.failure = undefined;
+    this.start(command, width, height);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.overlay = undefined;
     try {
-      await this.handle.dispose();
+      await this.stopCapture();
     } finally {
-      this.mount.remove();
+      try {
+        await this.handle.dispose();
+      } finally {
+        this.mount.remove();
+      }
     }
   }
 }

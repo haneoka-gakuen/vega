@@ -42,20 +42,26 @@ export interface OfflineStageSound {
 
 export class OfflineStageAudio {
   private output?: AudioContext;
-  private readonly playing = new Map<number, {
-    source: AudioBufferSourceNode;
-    gain: GainNode;
-    origin: number;
-  }>();
+  private readonly playing = new Map<
+    number,
+    {
+      source: AudioBufferSourceNode;
+      gain: GainNode;
+      origin: number;
+    }
+  >();
   private readonly decoder = new OfflineAudioContext(2, 1, sampleRate);
   private readonly sources = new Map<string, Promise<AudioBuffer | undefined>>();
   private readonly entries = new Map<number, OfflineStageSound>();
+  private readonly decodedSizes = new Map<string, number>();
+  private readonly completed = new Map<number, boolean>();
   private sequence = 0;
   private bytes = 0;
 
   constructor(
     private readonly clock: StageFrameClock,
     private readonly resources?: StoryResourceResolver,
+    private readonly retainMix = true,
   ) {}
 
   /** Follow the frame clock with the same decoded sources and clip envelopes used for export. */
@@ -63,7 +69,12 @@ export class OfflineStageAudio {
     const time = this.clock.nowSeconds();
     for (const [id, voice] of this.playing) {
       const entry = this.entries.get(id);
-      if (enabled && entry && time < entry.end && Math.abs(voice.source.context.currentTime - voice.origin - time) < 0.15)
+      if (
+        enabled &&
+        entry &&
+        time < entry.end &&
+        Math.abs(voice.source.context.currentTime - voice.origin - time) < 0.15
+      )
         continue;
       voice.source.stop();
       voice.gain.disconnect();
@@ -77,7 +88,7 @@ export class OfflineStageAudio {
       const loopStart = entry.clip?.offsetSeconds ?? 0;
       const length = buffer.duration - loopStart;
       if (length <= 0) continue;
-      const output = this.output ??= new AudioContext();
+      const output = (this.output ??= new AudioContext());
       if (output.state === "suspended") void output.resume().catch(() => {});
       const now = output.currentTime;
       let voice = this.playing.get(entry.playId);
@@ -104,10 +115,12 @@ export class OfflineStageAudio {
           gain.disconnect();
         };
       }
-      let start = entry.start, initial = entry.gain, target = entry.gain, duration = 0;
-      const valueAt = (at: number) => duration
-        ? initial + (target - initial) * Math.min(1, Math.max(0, (at - start) / duration))
-        : target;
+      let start = entry.start,
+        initial = entry.gain,
+        target = entry.gain,
+        duration = 0;
+      const valueAt = (at: number) =>
+        duration ? initial + (target - initial) * Math.min(1, Math.max(0, (at - start) / duration)) : target;
       for (const point of entry.points) {
         if (point.time > time) break;
         initial = valueAt(point.time);
@@ -146,8 +159,20 @@ export class OfflineStageAudio {
             : await this.decoder.decodeAudioData(new Uint8Array(bytes).buffer);
           signal.throwIfAborted();
           if (!buffer) return;
-          this.bytes += buffer.length * buffer.numberOfChannels * 4;
-          if (this.bytes > 512 * 1024 * 1024) throw new Error("Recording size limit reached");
+          const size = buffer.length * buffer.numberOfChannels * 4;
+          this.bytes += size;
+          if (this.retainMix) {
+            if (this.bytes > 512 * 1024 * 1024) throw new Error("Recording size limit reached");
+          } else {
+            // Active voices own their buffers. Limit only reusable decoded data.
+            this.decodedSizes.set(key, size);
+            for (const [old, bytes] of this.decodedSizes) {
+              if (this.bytes <= 32 * 1024 * 1024) break;
+              this.sources.delete(old);
+              this.decodedSizes.delete(old);
+              this.bytes -= bytes;
+            }
+          }
           return buffer;
         })(),
       );
@@ -195,13 +220,20 @@ export class OfflineStageAudio {
       analyzer: options.category === "Voice" ? this.analyzer(() => entry) : null,
       done,
       isPlaying: () => this.clock.nowSeconds() < entry.end,
-      settle: (natural) => resolve(natural),
+      settle: (natural) => {
+        if (!this.retainMix && this.entries.delete(entry.playId)) {
+          if (entry.category === "Voice") this.completed.set(entry.playId, natural);
+          delete entry.buffer;
+        }
+        resolve(natural);
+      },
     };
     this.entries.set(entry.playId, entry);
     if (options.fade) this.changeGain(entry, options.gain, options.fade);
     // Arm the natural completion before releasing the decode barrier.
     this.clock.hold(
       this.prepare(options.url, options.video).then((buffer) => {
+        if (!this.entries.has(entry.playId)) return;
         if (!buffer) {
           entry.end = start;
           entry.settle(true);
@@ -308,9 +340,11 @@ export class OfflineStageAudio {
       };
       const abort = () => finish(false);
       for (const signal of signals) signal.addEventListener("abort", abort, { once: true });
-      void Promise.all(ids.map((id) => this.entries.get(id)?.done ?? false)).then((states) => {
-        finish(states.every(Boolean) && (options.isScopeCurrent?.() ?? true));
-      });
+      void Promise.all(ids.map((id) => this.entries.get(id)?.done ?? this.completed.get(id) ?? false)).then(
+        (states) => {
+          finish(states.every(Boolean) && (options.isScopeCurrent?.() ?? true));
+        },
+      );
     });
   }
 

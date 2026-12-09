@@ -2,6 +2,7 @@ import { STORY_CHARACTER_MODELS_KEY, resolveStoryCharacterModels } from "../reso
 import {
   VEGA_ADV_OPCODE,
   VEGA_SYSTEM_OPCODE,
+  resolveVegaTargetKey,
   VEGA_PROJECT_LOCALIZATION_METADATA_KEY,
   type VegaProjectLocalization,
   type VegaCommand,
@@ -61,8 +62,9 @@ export const compileVegaProject = (project: VegaProject): VegaCompiledProject =>
     commands.push(marker);
     commandScenes.push(sceneId);
 
+    const labels = new Set(scene.commands.flatMap((command) => (command.key ? [command.key] : [])));
     scene.commands.forEach((source, localIndex) => {
-      const command = rewriteProjectCommand(source, sceneId, localIndex, sceneKeys);
+      const command = rewriteProjectCommand(source, sceneId, localIndex, labels, sceneKeys);
       if (Number(source.command) === VEGA_SYSTEM_OPCODE.CallScene) {
         command.currentScene = sceneId;
         command.returnKey = returnKey(sceneId, localIndex);
@@ -186,6 +188,7 @@ const rewriteProjectCommand = (
   source: VegaCommand,
   sceneId: string,
   localIndex: number,
+  labels: ReadonlySet<string>,
   sceneKeys: ReadonlyMap<string, string>,
 ): AdvCommand => {
   const command = clonePlain(source) as unknown as AdvCommand;
@@ -204,12 +207,12 @@ const rewriteProjectCommand = (
   if (Array.isArray(command.choices)) {
     command.choices = command.choices.map((choice) => ({
       ...choice,
-      nextKey: resolveTargetKey(String(choice.nextKey || ""), sceneId, sceneKeys),
+      nextKey: resolveVegaTargetKey(String(choice.nextKey || ""), sceneId, sceneKeys, labels),
     }));
   }
   for (const field of ["targetKey", "thenKey", "elseKey"] as const) {
     const value = source[field];
-    if (typeof value === "string" && value) command[field] = resolveTargetKey(value, sceneId, sceneKeys);
+    if (typeof value === "string" && value) command[field] = resolveVegaTargetKey(value, sceneId, sceneKeys, labels);
   }
   for (const field of ["sceneId", "thenScene", "elseScene"] as const) {
     const value = source[field];
@@ -218,12 +221,6 @@ const rewriteProjectCommand = (
     }
   }
   return command;
-};
-
-const resolveTargetKey = (value: string, sceneId: string, sceneKeys: ReadonlyMap<string, string>): string => {
-  if (sceneKeys.has(value)) return sceneKeys.get(value)!;
-  if (value.startsWith(SCENE_KEY_PREFIX) || value.startsWith(COMMAND_KEY_PREFIX)) return value;
-  return localCommandKey(sceneId, value);
 };
 
 const localCommandKey = (sceneId: string, key: string): string =>

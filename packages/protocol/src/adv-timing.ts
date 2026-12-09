@@ -8,6 +8,11 @@ export const ADV_DIALOGUE_TIMING = Object.freeze({
   revealSecondsPerUnit: 0.05,
 });
 
+/** Native chat yields one update per unit and two more for non-ASCII letters and punctuation. */
+export function chatTypingUnitSeconds(unit: string): number {
+  return (/^[A-Za-z]$/.test(unit) ? 1 : 3) / 60;
+}
+
 export function normalizeAutoPlayInterval(
   value: unknown,
   fallback: AdvAutoPlayInterval = DEFAULT_AUTO_PLAY_INTERVAL,
