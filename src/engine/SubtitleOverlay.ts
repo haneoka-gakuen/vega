@@ -23,7 +23,7 @@ export function currentStageCaption(player: AdvPlayer, fullText = false): StageC
 
 export function hasStageDialogue(player: AdvPlayer): boolean {
   const { subtitles, chat, talk } = player.state;
-  return subtitles.visible || chat.visible || (talk.enabled && talk.visible);
+  return player.state.title.visible || player.state.location.visible || subtitles.visible || chat.visible || (talk.enabled && talk.visible);
 }
 
 export function stageSubtitleText(player: AdvPlayer): string {
@@ -34,6 +34,7 @@ export function stageSubtitleText(player: AdvPlayer): string {
 
 export async function paintStageDialogue(context: CanvasRenderingContext2D, player: AdvPlayer): Promise<void> {
   if (!hasStageDialogue(player)) return;
+  player.syncFramePresentation();
   if (await player.paintFrameDialogue?.(context)) return;
   const caption = currentStageCaption(player);
   if (caption) paintStageCaption(context, caption);

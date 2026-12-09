@@ -791,9 +791,12 @@ export interface AdvCommand {
   /** Optional time from the start of a Talk or ChatTalk presentation to automatic advance. */
   advanceAfterSeconds?: number;
   noWait?: boolean;
+  captionKind?: "title" | "location";
+  captionDurationSeconds?: number;
   timelineAudioMuted?: boolean;
   timelineReplayImmediate?: boolean;
   timelineShakeSeed?: string;
+  timelineEffectMode?: "start" | "expired";
   nativeTimelineSpan?: import("../core/easing").NativeTimelineSpan;
   timelineSourceWindow?: import("../core/easing").NativeTimelineSourceWindow;
   ignoreLipSync?: unknown;
@@ -972,8 +975,8 @@ export interface AdvPlayerState {
     shakeY: number;
   };
   talkLog: AdvTalkLogEntry[];
-  title: { sourceText?: unknown; visible: boolean; text: string; lang?: string; duration: number };
-  location: { sourceText?: unknown; visible: boolean; text: string; lang?: string };
+  title: { offsetSeconds?: number; framePhase?: number; sourceText?: unknown; visible: boolean; text: string; lang?: string; duration: number };
+  location: { offsetSeconds?: number; framePhase?: number; duration?: number; sourceText?: unknown; visible: boolean; text: string; lang?: string };
   subtitles: {
     sourceText?: unknown;
     visible: boolean;

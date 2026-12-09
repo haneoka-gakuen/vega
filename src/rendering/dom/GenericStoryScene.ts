@@ -3002,15 +3002,25 @@ export class GenericStoryScene implements StorySceneBackend {
     const effect: CommandEffectRecord = { key, asset, options: { ...options, key }, element };
     this.applyCommandEffectAnimation(effect);
     this.commandEffectLayer.append(element);
+    const window = record(options.sourceWindow);
+    const duration = finite(window.durationSeconds);
+    if (options.expired) element.hidden = true;
+    else if (duration > 0) {
+      const speed = Math.max(0.05, finite(options.simulationSpeed, this.playbackSpeed));
+      element.animate([{ visibility: "visible" }, { visibility: "hidden" }], {
+        duration: (duration / speed) * 1000, easing: "steps(1, end)", fill: "forwards",
+      });
+    }
     this.commandEffectLayer.style.opacity = "1";
     this.commandEffects.set(key, effect);
   }
 
   private applyCommandEffectAnimation(effect: CommandEffectRecord): void {
-    const speed = Math.max(0.05, finite(effect.options.simulationSpeed, this.playbackSpeed));
+    const window = record(effect.options.sourceWindow);
+    const speed = Math.max(0.05, finite(effect.options.simulationSpeed, this.playbackSpeed) * finite(window.playbackRate, 1));
     effect.element.style.animation = this.deterministicReplay
       ? "none"
-      : `vega-generic-effect-pulse ${1.4 / speed}s ease-in-out infinite`;
+      : `vega-generic-effect-pulse ${1.4 / speed}s ease-in-out ${-finite(window.offsetSeconds) / speed}s infinite`;
     if (this.deterministicReplay) {
       effect.element.style.transform = "translate(-50%, -50%)";
       effect.element.style.opacity = ".72";

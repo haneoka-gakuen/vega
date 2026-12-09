@@ -766,6 +766,17 @@ export class AdvPlayer {
   readonly executionDriver?: VegaExecutionDriver;
   readonly paintFrameDialogue?: (context: CanvasRenderingContext2D) => Promise<boolean>;
   private frameExportClock?: StageFrameClock;
+  private readonly captionClocks = new Map<"title" | "location", { start: number; offset: number; rate: number; duration: number }>();
+
+  syncFramePresentation(): void {
+    const clock = this.frameExportClock;
+    if (!clock) return;
+    for (const [kind, cue] of this.captionClocks) {
+      this.state[kind].framePhase = Math.max(0, Math.min(1,
+        (cue.offset + (clock.nowSeconds() - cue.start) * cue.rate) / cue.duration));
+    }
+    for (const observer of this.presentationObservers) observer();
+  }
   private executionClockStart = nowSeconds();
   private executionPausedSeconds = 0;
   private executionPausedAt: number | null = null;
@@ -1930,6 +1941,9 @@ export class AdvPlayer {
       this.cancelAutoAdvance();
       this.Session.DelayTokens.schedule = schedule;
       this.frameExportClock = undefined;
+      this.captionClocks.clear();
+      delete this.state.title.framePhase;
+      delete this.state.location.framePhase;
       this.executionClockStart = nowSeconds();
       this.executionPausedSeconds = 0;
       this.executionPausedAt = this.Model.isPause ? this.executionClockStart : null;
@@ -4378,25 +4392,35 @@ export class AdvPlayer {
     });
 
     register(ADV_COMMAND.Location, async (cmd, ctx, signal) => {
+      const kind = cmd.captionKind === "title" ? "title" : "location";
+      const caption = ctx.state[kind];
+      this.captionClocks.delete(kind);
+      delete caption.framePhase;
       if (!hasSemanticAdvText(cmd, localizedText)) {
-        delete ctx.state.location.sourceText;
-        ctx.state.location.text = "";
-        ctx.state.location.lang = undefined;
-        ctx.state.location.visible = false;
+        delete caption.sourceText;
+        caption.text = "";
+        caption.lang = undefined;
+        caption.visible = false;
         return;
       }
       const text = localizedText(cmd.text || "");
-      ctx.state.location.sourceText = clonePlain(cmd.text);
-      ctx.state.location.text = text.text;
-      ctx.state.location.lang = text.lang;
-      ctx.state.location.visible = true;
-      if (ctx.Model.shouldShortCut) {
-        ctx.state.location.visible = false;
-        return;
-      }
+      const duration = Math.max(0.001, cmd.captionDurationSeconds ?? (kind === "title" ? 6 : 2.5));
+      const window = cmd.timelineSourceWindow;
+      const cue = { start: this.playbackSeconds(), offset: window?.offsetSeconds ?? 0, rate: window?.playbackRate ?? 1, duration };
+      caption.sourceText = clonePlain(cmd.text);
+      caption.text = text.text;
+      caption.lang = text.lang;
+      caption.duration = duration / cue.rate;
+      caption.offsetSeconds = cue.offset / cue.rate;
+      caption.visible = !ctx.Model.shouldShortCut;
+      if (!caption.visible) return;
+      this.captionClocks.set(kind, cue);
+      if (this.frameExportClock) caption.framePhase = cue.offset / duration;
       const hide = async () => {
-        await this.delayPlaybackSeconds(2.5, signal || this.abortController.signal);
-        ctx.state.location.visible = false;
+        await this.delayPlaybackSeconds(window?.durationSeconds ?? duration, signal || this.abortController.signal);
+        if (this.captionClocks.get(kind) !== cue) return;
+        this.captionClocks.delete(kind);
+        caption.visible = false;
       };
       if (cmd.noWait) this.observeDetachedCommandTask(hide());
       else await hide();
@@ -5899,13 +5923,16 @@ export class AdvPlayer {
       const simulationSpeed = ctx.Model.getCurrentSpeedRate();
       const key = String(cmd.targetName || "");
       if (!key) throw new Error("ADV effect command has no target key");
+      if (cmd.timelineEffectMode && ctx.SceneRoot.isCommandEffectPlaying(key))
+        await ctx.SceneRoot.playCommandEffect(null, { targetName: key, atOnce: true });
       const stopping = ctx.SceneRoot.isCommandEffectPlaying(key);
-      ctx.state.effect = stopping ? null : asset;
+      const expired = cmd.timelineEffectMode === "expired";
+      ctx.state.effect = stopping || expired ? null : asset;
       const effectStates =
         ctx.state.effects && typeof ctx.state.effects === "object"
           ? (ctx.state.effects as Record<string, unknown>)
           : ((ctx.state.effects = {}) as Record<string, unknown>);
-      if (stopping) delete effectStates[key];
+      if (stopping || expired) delete effectStates[key];
       else effectStates[key] = asset;
       // AdvEffectCommand toggles the prefab identified by TargetName. Its
       // authored ParticleSystem/SpriteRenderer graph is always dispatched to
@@ -5915,6 +5942,7 @@ export class AdvPlayer {
           atOnce,
           simulationSpeed,
           sourceWindow: cmd.timelineSourceWindow,
+          expired,
           positionType: cmd.positionType,
           targetName: key,
           canvasLayers: cmd.canvasLayers,
