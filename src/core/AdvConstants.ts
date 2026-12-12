@@ -301,9 +301,8 @@ export const DEFAULT_ADV_RUNTIME = Object.freeze({
   rendererResolutionScale: 1,
   renderScaleByQuality: ADV_RENDER_SCALE_BY_QUALITY,
   rendererResolutionMax: 3,
-  // The game renders the ADV at 1920x1080 (render scale 1.0). Allow modest
-  // supersampling for high-DPI text sharpness, not 4K-class fill.
-  rendererPixelCountMax: 2_600_000,
+  // Keep the authored viewport aspect within the browser QHD framebuffer budget.
+  rendererPixelCountMax: 2560 * 1440,
   // Deterministic browser mode keeps Unity's authored render scale.
   // Adaptive scaling remains available as an explicit host opt-in.
   adaptiveRenderScaleEnabled: false,
