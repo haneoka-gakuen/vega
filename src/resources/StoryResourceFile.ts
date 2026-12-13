@@ -93,7 +93,8 @@ const transact = <T>(
       };
       transaction.onabort = transaction.onerror = () => {
         clearTimeout(timer);
-        reject(transaction?.error ?? request.error ?? new Error("Story resource storage failed"));
+        const cause = request.readyState === "done" ? request.error : undefined;
+        reject(transaction?.error ?? cause ?? new Error("Story resource storage failed"));
       };
     } catch (error) {
       clearTimeout(timer);

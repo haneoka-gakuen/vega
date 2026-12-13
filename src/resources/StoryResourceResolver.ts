@@ -10,6 +10,8 @@ export interface StoryResourceAdapter {
   readonly schemes: readonly string[];
   /** Abort must close owned I/O and reject; late values are discarded by the resolver. */
   load(url: URL, signal: AbortSignal): Promise<Uint8Array>;
+  /** The same immutable payload as load(), when already backed by a local file. */
+  sourceBlob?(url: URL): Blob | undefined;
 }
 
 export interface StoryResourceHttpOptions {
@@ -454,6 +456,14 @@ export class DefaultStoryResourceResolver implements StoryResourceResolver {
 
   private archiveEntry(entry: StoryResourceCacheEntry, bytes: Uint8Array, source: string): Promise<void> {
     if (entry.file) return Promise.resolve();
+    const url = asUrl(source);
+    const original = this.adapterFor(url)?.sourceBlob?.(url);
+    if (original) {
+      const type = storyResourceContentType(source, bytes);
+      const blob = original.type === type ? original : original.slice(0, original.size, type);
+      entry.file = { read: async () => blob, release() {} };
+      return Promise.resolve();
+    }
     entry.archiving ??= storeStoryResourceFile(
       new Blob([bytes.buffer as ArrayBuffer], { type: storyResourceContentType(source, bytes) }),
     )

@@ -148,6 +148,8 @@ export interface VegaResourceContribution extends VegaContribution {
   /** URL schemes handled by this adapter, without the trailing colon. */
   readonly schemes: readonly string[];
   load(url: URL, signal: AbortSignal): Promise<Uint8Array>;
+  /** The same immutable payload as load(), when already backed by a local file. */
+  sourceBlob?(url: URL): Blob | undefined;
 }
 
 export type VegaAudioInstance = VegaDisposable & {
