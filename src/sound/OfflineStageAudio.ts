@@ -57,6 +57,7 @@ export class OfflineStageAudio {
   private readonly completed = new Map<number, boolean>();
   private sequence = 0;
   private bytes = 0;
+  private replay?: { start: number; bytes: number; ended: Map<number, OfflineStageSound> };
 
   constructor(
     private readonly clock: StageFrameClock,
@@ -64,14 +65,23 @@ export class OfflineStageAudio {
     private readonly retainMix = true,
   ) {}
 
+  retainMonitorRange(start?: number): void {
+    this.replay = start === undefined ? undefined : { start, bytes: 0, ended: new Map() };
+  }
+
+  get canReplay(): boolean {
+    return this.replay !== undefined;
+  }
+
   /** Follow the frame clock with the same decoded sources and clip envelopes used for export. */
-  monitor(enabled: boolean): void {
-    const time = this.clock.nowSeconds();
+  monitor(enabled: boolean, time = this.clock.nowSeconds()): void {
+    const ended = this.replay?.ended;
     for (const [id, voice] of this.playing) {
-      const entry = this.entries.get(id);
+      const entry = this.entries.get(id) ?? ended?.get(id);
       if (
         enabled &&
         entry &&
+        time >= entry.start &&
         time < entry.end &&
         Math.abs(voice.source.context.currentTime - voice.origin - time) < 0.15
       )
@@ -81,7 +91,8 @@ export class OfflineStageAudio {
       this.playing.delete(id);
     }
     if (!enabled) return;
-    for (const entry of this.entries.values()) {
+    const entries = ended?.size ? [...ended.values(), ...this.entries.values()] : this.entries.values();
+    for (const entry of entries) {
       const buffer = entry.buffer;
       if (!buffer || time < entry.start || time >= entry.end || entry.clip?.muted) continue;
       const elapsed = time - entry.start;
@@ -136,6 +147,7 @@ export class OfflineStageAudio {
 
   closeMonitor(): void {
     this.monitor(false);
+    this.replay = undefined;
     void this.output?.close();
     this.output = undefined;
   }
@@ -223,7 +235,13 @@ export class OfflineStageAudio {
       settle: (natural) => {
         if (!this.retainMix && this.entries.delete(entry.playId)) {
           if (entry.category === "Voice") this.completed.set(entry.playId, natural);
-          delete entry.buffer;
+          const replay = this.replay;
+          if (replay && entry.buffer && entry.end > replay.start) {
+            replay.bytes += entry.buffer.length * entry.buffer.numberOfChannels * 4;
+            if (replay.bytes <= 16 * 1024 * 1024) replay.ended.set(entry.playId, entry);
+            else this.replay = undefined;
+          }
+          if (!this.replay?.ended.has(entry.playId)) delete entry.buffer;
         }
         resolve(natural);
       },

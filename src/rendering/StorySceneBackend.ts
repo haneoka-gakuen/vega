@@ -250,6 +250,12 @@ export interface StorySceneBackend {
   focusPoint(positionType: unknown): StoryPoint3;
   characterAtPosition(positionType: unknown): StoryCharacterHandle | null;
   showingCharacterTargets(): string[];
+  previewActors?(): import("@haneoka/vega-protocol").VegaPreviewActor[];
+  createActorAudition?(target: string, signal: AbortSignal): Promise<{
+    prepare(kind: "Motion" | "Expression", name: string): Promise<void>;
+    render(delta: number, capture: () => Promise<HTMLCanvasElement>): Promise<HTMLCanvasElement>;
+    dispose(): Promise<void>;
+  }>;
   characterMotionIdentity(target: string): string | null;
   hasCharacterController(target: string): boolean;
   isCharacterShowing(target: string, expectedIdentity?: string): boolean;

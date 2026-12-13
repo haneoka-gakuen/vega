@@ -34,6 +34,26 @@ export interface VegaPreviewPoint2 {
   readonly y: number;
 }
 
+/** Normalized monitor bounds, transform pivot and projected reference-pixel axes for an editable cast member. */
+export interface VegaPreviewActor {
+  target: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  pivotX: number;
+  pivotY: number;
+  xx: number;
+  xy: number;
+  yx: number;
+  yy: number;
+  x: number;
+  y: number;
+  scaleX: number;
+  scaleY: number;
+  rotation: number;
+}
+
 export interface VegaPreviewTransform {
   readonly position?: VegaPreviewPoint2;
   readonly scale?: VegaPreviewPoint2;
@@ -208,6 +228,8 @@ export type VegaPreviewCommand =
       readonly commandIndex: number;
       readonly seconds: number;
       readonly monitorAudio?: boolean;
+      readonly monitorRange?: { readonly start: number; readonly end: number };
+      readonly audition?: { target: string; kind: "Motion" | "Expression"; name: string; elapsed: number };
       readonly cachedSourceId?: string;
       readonly previewWidth?: number;
       readonly source?: { readonly id: string; readonly story: VegaJsonValue };
@@ -440,6 +462,15 @@ const isVegaPreviewCommand = (value: unknown): value is VegaPreviewCommand => {
         (value.previewWidth === undefined ||
           (isFiniteNumber(value.previewWidth) && value.previewWidth >= 160 && value.previewWidth <= 1920)) &&
         (value.monitorAudio === undefined || typeof value.monitorAudio === "boolean") &&
+        (value.audition === undefined ||
+          (isRecord(value.audition) && isNonEmptyString(value.audition.target) &&
+            (value.audition.kind === "Motion" || value.audition.kind === "Expression") &&
+            isNonEmptyString(value.audition.name) && isFiniteNumber(value.audition.elapsed) &&
+            value.audition.elapsed >= 0 && value.audition.elapsed <= 30)) &&
+        (value.monitorRange === undefined ||
+          (isRecord(value.monitorRange) && isFiniteNumber(value.monitorRange.start) &&
+            isFiniteNumber(value.monitorRange.end) && value.monitorRange.start >= 0 &&
+            value.monitorRange.start < value.monitorRange.end && value.monitorRange.end <= 1800)) &&
         isCommandIndex(value.commandIndex) &&
         isFiniteNumber(value.seconds) &&
         value.seconds >= 0 &&
