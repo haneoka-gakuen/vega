@@ -19,6 +19,7 @@ import { animatedPngFrames } from "./animatedPng";
 const maximumBytes = 512 * 1024 * 1024;
 
 export interface StageVideoOptions {
+  range?: { start: number; end: number; timelineIndex?: number };
   width: number;
   height: number;
   fps: number;

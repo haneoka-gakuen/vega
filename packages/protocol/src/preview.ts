@@ -242,6 +242,7 @@ export type VegaPreviewCommand =
       readonly fps: number;
       readonly autoAdvance?: boolean;
       readonly frameByFrame?: boolean;
+      readonly range?: { readonly start: number; readonly end: number; readonly timelineIndex?: number };
       readonly burnSubtitles?: boolean;
       readonly transparentBackground?: boolean;
       readonly container?: "webm" | "mp4" | "mov" | "gif" | "apng" | "wav";
@@ -443,6 +444,10 @@ const isVegaPreviewCommand = (value: unknown): value is VegaPreviewCommand => {
         [24, 30, 60].includes(value.fps) &&
         (value.autoAdvance === undefined || typeof value.autoAdvance === "boolean") &&
         (value.frameByFrame === undefined || typeof value.frameByFrame === "boolean") &&
+        (value.range === undefined || (value.frameByFrame === true && isRecord(value.range) &&
+          isFiniteNumber(value.range.start) && isFiniteNumber(value.range.end) &&
+          value.range.start >= 0 && value.range.start < value.range.end && value.range.end <= 1800 &&
+          (value.range.timelineIndex === undefined || isCommandIndex(value.range.timelineIndex)))) &&
         (value.burnSubtitles === undefined || typeof value.burnSubtitles === "boolean") &&
         (value.transparentBackground === undefined || typeof value.transparentBackground === "boolean") &&
         (value.container === undefined ||

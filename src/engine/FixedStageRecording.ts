@@ -70,11 +70,16 @@ export class FixedStageRecording {
     const restoreAuto = !player.Model.isAutoPlay;
     let playback: Promise<void> | undefined;
     try {
-      this.audio = player.SoundManager.beginFrameExport(clock);
+      const includeAudio = options.container !== "gif" && options.container !== "apng";
+      this.audio = player.SoundManager.beginFrameExport(clock, includeAudio, options.range?.start);
       if (restoreAuto) player.toggleAuto();
       let finished = false;
       let failed: unknown;
-      playback = player.play();
+      const range = options.range;
+      const timeline = range?.timelineIndex === undefined ? undefined : player.story.commands?.[range.timelineIndex];
+      if (range?.timelineIndex !== undefined && !timeline?.commandGroup)
+        throw new Error("Select a timeline to preview");
+      playback = timeline ? player.executePreviewCommands([timeline], clock.signal) : player.play();
       void playback.then(
         () => {
           finished = true;
@@ -84,23 +89,45 @@ export class FixedStageRecording {
           finished = true;
         },
       );
+      const start = range?.start ?? 0;
+      let position = 0;
+      const advance = async (target: number) => {
+        while (position < target && !clock.signal.aborted && !this.requestedStop) {
+          const step = Math.min(1 / 60, target - position);
+          surface.advance(step);
+          position = target - position <= 1 / 60 + 1e-9 ? target : position + step;
+          await clock.advanceTo(position);
+          if (failed) throw failed;
+          if (player.state.error) throw new Error(player.state.error);
+          if (player.state.choices.visible) throw new Error("Choose the export route before rendering");
+          if (finished) break;
+        }
+      };
+      await clock.advanceTo(0);
       for (let index = 0; !this.requestedStop && !clock.signal.aborted; index++) {
-        const time = index / options.fps;
+        const relative = index / options.fps;
+        const time = start + relative;
+        if (range && time >= range.end - 1e-9) break;
         if (time > 1800) throw new Error("Recording size limit reached");
-        if (index) surface.advance(1 / options.fps);
-        await clock.advanceTo(time);
+        await advance(time);
+        if (this.requestedStop || clock.signal.aborted) break;
         if (failed) throw failed;
         if (player.state.error) throw new Error(player.state.error);
         if (player.state.choices.visible) throw new Error("Choose the export route before rendering");
-        if (finished && index > 0) break;
+        if (finished && (index > 0 || start > 0)) break;
         if (options.container !== "wav") await surface.capture();
-        this.subtitle(time);
-        await encoder.add(time);
+        this.subtitle(relative);
+        await encoder.add(relative);
         this.frames++;
         if (this.frames === 1 || this.frames % 8 === 0) this.progress(this.frames, this.frames / options.fps, "render");
         if (finished) break;
       }
+      if (range && !finished && !this.requestedStop) await advance(range.end - 1e-7);
     } finally {
+      if (playback && !player.state.finished) {
+        player.unblockForSeek();
+        player.finish();
+      }
       this.controller.abort();
       await playback?.catch(() => undefined);
       clock.close();
@@ -139,7 +166,7 @@ export class FixedStageRecording {
         const audio =
           this.options.container === "gif" || this.options.container === "apng"
             ? undefined
-            : await this.audio?.render(duration, signal);
+            : await this.audio?.render(duration, signal, this.options.range?.start);
         signal.throwIfAborted();
         const result = await this.encoder.finish(duration, audio);
         signal.throwIfAborted();

@@ -63,6 +63,7 @@ export class OfflineStageAudio {
     private readonly clock: StageFrameClock,
     private readonly resources?: StoryResourceResolver,
     private readonly retainMix = true,
+    private readonly mixStart = 0,
   ) {}
 
   retainMonitorRange(start?: number): void {
@@ -173,7 +174,7 @@ export class OfflineStageAudio {
           if (!buffer) return;
           const size = buffer.length * buffer.numberOfChannels * 4;
           this.bytes += size;
-          if (this.retainMix) {
+          if (this.retainMix && this.clock.nowSeconds() >= this.mixStart) {
             if (this.bytes > 512 * 1024 * 1024) throw new Error("Recording size limit reached");
           } else {
             // Active voices own their buffers. Limit only reusable decoded data.
@@ -233,7 +234,7 @@ export class OfflineStageAudio {
       done,
       isPlaying: () => this.clock.nowSeconds() < entry.end,
       settle: (natural) => {
-        if (!this.retainMix && this.entries.delete(entry.playId)) {
+        if ((!this.retainMix || entry.end <= this.mixStart) && this.entries.delete(entry.playId)) {
           if (entry.category === "Voice") this.completed.set(entry.playId, natural);
           const replay = this.replay;
           if (replay && entry.buffer && entry.end > replay.start) {
@@ -366,15 +367,17 @@ export class OfflineStageAudio {
     });
   }
 
-  async render(duration: number, signal: AbortSignal): Promise<AudioBuffer> {
+  async render(duration: number, signal: AbortSignal, offsetSeconds = 0): Promise<AudioBuffer> {
     signal.throwIfAborted();
     const length = Math.max(1, Math.round(duration * sampleRate));
     if (length * 8 > 256 * 1024 * 1024) throw new Error("Recording size limit reached");
     const context = new OfflineAudioContext(2, length, sampleRate);
     for (const entry of this.entries.values()) {
       const buffer = entry.buffer;
-      const end = Math.min(duration, entry.end);
-      if (!buffer || end <= entry.start || buffer.duration <= entry.offset || entry.clip?.muted) continue;
+      const end = Math.min(duration, entry.end - offsetSeconds);
+      const elapsed = Math.max(0, offsetSeconds - entry.start);
+      const start = Math.max(0, entry.start - offsetSeconds);
+      if (!buffer || end <= start || buffer.duration <= entry.offset || entry.clip?.muted) continue;
       const source = context.createBufferSource(),
         gain = context.createGain();
       source.buffer = buffer;
@@ -384,28 +387,36 @@ export class OfflineStageAudio {
       source.playbackRate.value = entry.rate;
       if (entry.clip) {
         const envelope = context.createGain();
-        scheduleAudioClipGain(envelope.gain, entry.clip, entry.start, 0, 1);
+        scheduleAudioClipGain(envelope.gain, entry.clip, start, elapsed, 1);
         source.connect(envelope);
         envelope.connect(gain);
       } else source.connect(gain);
       gain.connect(context.destination);
       let current = { start: entry.start, initial: entry.gain, end: entry.start, target: entry.gain };
-      gain.gain.setValueAtTime(entry.gain, entry.start);
+      gain.gain.setValueAtTime(entry.gain, start);
       for (const point of entry.points) {
-        if (point.time >= end) break;
+        if (point.time >= end + offsetSeconds) break;
         const ratio =
           current.end > current.start
             ? Math.max(0, Math.min(1, (point.time - current.start) / (current.end - current.start)))
             : 1;
         const value = current.initial + (current.target - current.initial) * ratio;
-        gain.gain.cancelScheduledValues(point.time);
-        if (current.end > point.time) gain.gain.linearRampToValueAtTime(value, point.time);
-        else gain.gain.setValueAtTime(value, point.time);
-        if (point.duration) gain.gain.linearRampToValueAtTime(point.target, point.time + point.duration);
-        else gain.gain.setValueAtTime(point.target, point.time);
+        const at = Math.max(0, point.time - offsetSeconds);
+        const until = point.time + point.duration - offsetSeconds;
+        gain.gain.cancelScheduledValues(at);
+        if (point.time < offsetSeconds) {
+          const fraction = until <= 0 ? 1 : (offsetSeconds - point.time) / point.duration;
+          gain.gain.setValueAtTime(value + (point.target - value) * fraction, 0);
+        } else if (current.end > point.time) gain.gain.linearRampToValueAtTime(value, at);
+        else gain.gain.setValueAtTime(value, at);
+        if (until > at) gain.gain.linearRampToValueAtTime(point.target, until);
+        else gain.gain.setValueAtTime(point.target, at);
         current = { start: point.time, initial: value, end: point.time + point.duration, target: point.target };
       }
-      source.start(entry.start, entry.offset);
+      const sample = entry.offset + elapsed * entry.rate;
+      const span = buffer.duration - source.loopStart;
+      if (span <= 0 || (!entry.loop && sample >= buffer.duration)) continue;
+      source.start(start, entry.loop ? source.loopStart + ((sample - source.loopStart) % span) : sample);
       source.stop(end);
     }
     return new Promise<AudioBuffer>((resolve, reject) => {

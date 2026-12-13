@@ -1,4 +1,6 @@
 import { StageFrameClock } from "../core/StageFrameClock";
+import { frameDelta } from "./frameDelta";
+import type { AdvStory } from "../types/AdvRuntime";
 import { delaySeconds } from "../core/time";
 import type { StorySceneBackend } from "../rendering/StorySceneBackend";
 import type { AdvCommand } from "../types/AdvRuntime";
@@ -66,6 +68,44 @@ export class StageTimelineSampler {
 
   get seconds(): number {
     return this.position;
+  }
+
+  async updateFrame(previous: AdvStory, next: AdvStory, index: number, signal: AbortSignal) {
+    const delta = frameDelta(previous, next, index, this.position);
+    if (!delta || this.disposed || !this.surface) return;
+    const { player } = this.handle;
+    const scene = player.SceneRoot;
+    if (delta.transforms.size && (!scene.writeScreenTransform ||
+      [...delta.transforms.keys()].some(target => !scene.isCharacterShowing(target)))) return;
+    if (delta.performances.some(command => !scene.isCharacterShowing(command.targetName!) || command.timelineSourceWindow)) return;
+    const talk = player.state.talk;
+    if (delta.speech && (!talk.visible || !talk.sourceCommand ||
+      talk.sourceCommand.commandId !== delta.speech.commandId || talk.textFormat && talk.textFormat !== "plain")) return;
+    await this.clearAudition();
+    this.clearRange();
+    signal.throwIfAborted();
+    for (const [target, values] of delta.transforms) {
+      const previous = scene.readScreenTransform?.(target);
+      scene.writeScreenTransform!(target, {
+        current: { ...previous?.current, ...values },
+        planned: { ...previous?.planned, ...values },
+      });
+    }
+    for (const cmd of delta.performances) {
+      if (cmd.motionName) scene.playMotionForTarget(cmd.targetName!, cmd.motionName, Number(cmd.motionFadeIn ?? 0));
+      if (cmd.expressionName) scene.playExpressionForTarget(cmd.targetName!, cmd.expressionName, Number(cmd.motionFadeIn ?? 0));
+    }
+    if (delta.speech) {
+      const { text, speaker } = player.resolveDialogue(delta.speech);
+      const count = Array.from(talk.displayedText).length;
+      talk.sourceCommand = delta.speech;
+      talk.speaker = speaker.text;
+      talk.speakerLang = speaker.lang;
+      talk.text = text.text;
+      talk.textLang = text.lang;
+      talk.displayedText = talk.textComplete ? text.text : Array.from(text.text).slice(0, count).join("");
+    }
+    return { frame: await this.captureAt(this.position, signal), validUntil: delta.validUntil };
   }
 
   previewActors() {

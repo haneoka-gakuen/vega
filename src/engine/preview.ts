@@ -118,7 +118,7 @@ export class VegaPreviewRuntime {
   private acceptingRequests = true;
   private disposed = false;
   private recording?: StageRecording | FixedStageRecording;
-  private timelineSampler?: { key: string; sampler: StageTimelineSampler };
+  private timelineSampler?: { key: string; view: string; sampler: StageTimelineSampler; validUntil: number; editedAt?: number };
   private timelineFrame?: HTMLCanvasElement;
   private sampledCommand = 0;
   private readonly scrubFrames = new Map<number, HTMLCanvasElement>();
@@ -735,7 +735,8 @@ export class VegaPreviewRuntime {
     if (!story || (!override && !source.story.commands?.[commandIndex]?.commandGroup))
       throw new Error("Select a timeline to preview");
     const decisions = source.exportSeekDecisions();
-    const key = JSON.stringify([this.sceneRevision, override?.id, commandIndex, width, outputHeight, includeDialogue, [...decisions]]);
+    const view = JSON.stringify([this.sceneRevision, commandIndex, width, outputHeight, includeDialogue, [...decisions]]);
+    const key = JSON.stringify([view, override?.id]);
     const current = this.timelineSampler;
     if (key !== this.scrubKey) this.resetScrubFrames(key);
     const cached = scrubbing && this.scrubFrames.get(seconds);
@@ -743,7 +744,24 @@ export class VegaPreviewRuntime {
       current?.sampler.clearRange();
       return cached;
     }
-    if (current?.key === key) {
+    if (scrubbing && current && current.key !== key && current.view === view &&
+      this.sampleSource && override && Math.abs(current.sampler.seconds - seconds) < 1e-6) {
+      try {
+        const update = await current.sampler.updateFrame(this.sampleSource.story as unknown as AdvStory, story, commandIndex, signal);
+        if (update) {
+          current.key = key;
+          current.validUntil = Math.min(current.validUntil, update.validUntil);
+          current.editedAt = seconds;
+          this.rememberScrubFrame(seconds, update.frame);
+          return update.frame;
+        }
+      } catch (error) {
+        await this.disposeTimelineSampler(true);
+        if (signal.aborted) throw error;
+      }
+    }
+    if (current?.key === key && seconds < current.validUntil &&
+        (current.editedAt === undefined || seconds >= current.editedAt)) {
       try {
         const frame = await current.sampler.previewAt(commandIndex, seconds, signal, includeDialogue, monitorRange);
         if (scrubbing) this.rememberScrubFrame(seconds, frame);
@@ -788,7 +806,7 @@ export class VegaPreviewRuntime {
       if (!command?.commandGroup) throw new Error("Select a timeline to preview");
       sampler.start(command, width, height);
       const image = await sampler.previewAt(commandIndex, seconds, signal, includeDialogue, monitorRange);
-      this.timelineSampler = { key, sampler };
+      this.timelineSampler = { key, view, sampler, validUntil: Infinity };
       if (scrubbing) this.rememberScrubFrame(seconds, image);
       return image;
     } catch (error) {
