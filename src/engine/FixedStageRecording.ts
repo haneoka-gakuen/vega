@@ -4,7 +4,7 @@ import { delaySeconds } from "../core/time";
 import type { StorySceneBackend } from "../rendering/StorySceneBackend";
 import type { OfflineStageAudio } from "../sound/OfflineStageAudio";
 import { formatVegaSubRip } from "@haneoka/vega-protocol";
-import { beginFixedStageEncoding, type FixedStageEncoder, type StageVideoOptions } from "./StageEncoding";
+import type { FixedStageEncoder, StageVideoOptions } from "./StageEncoding";
 import { stagePainter, stageSubtitleText } from "./SubtitleOverlay";
 
 type FrameSurface = ReturnType<NonNullable<StorySceneBackend["createFrameCapture"]>>;
@@ -37,6 +37,7 @@ export class FixedStageRecording {
     progress: FrameProgress,
   ): Promise<FixedStageRecording> {
     if (!player.SceneRoot.createFrameCapture) throw new Error("Fixed-frame export is unavailable in this renderer");
+    const { beginFixedStageEncoding } = await import("./StageEncoding");
     const recording = new FixedStageRecording(player, options, progress);
     try {
       recording.surface = player.SceneRoot.createFrameCapture(options, {

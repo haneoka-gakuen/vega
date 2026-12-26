@@ -1,10 +1,11 @@
-import { ALL_FORMATS, AudioBufferSink, BufferSource, Input } from "mediabunny";
-
 export async function decodeStoryVideoAudio(
   bytes: Uint8Array,
   context: BaseAudioContext,
   signal?: AbortSignal,
 ): Promise<AudioBuffer | undefined> {
+  signal?.throwIfAborted();
+  const { ALL_FORMATS, AudioBufferSink, BufferSource, Input } = await import("mediabunny");
+  signal?.throwIfAborted();
   const input = new Input({ formats: ALL_FORMATS, source: new BufferSource(bytes) });
   try {
     const track = await input.getPrimaryAudioTrack();

@@ -1,13 +1,7 @@
 import type { AdvPlayer } from "../core/AdvPlayer";
 import { formatVegaSubRip } from "@haneoka/vega-protocol";
 import { stagePainter, stageSubtitleText } from "./SubtitleOverlay";
-import {
-  beginAudioEncoding,
-  beginFrameEncoding,
-  beginStreamEncoding,
-  type StageEncoding,
-  type StageVideoOptions,
-} from "./StageEncoding";
+import type { StageEncoding, StageVideoOptions } from "./StageEncoding";
 
 /** Records the selected backend and the same audio bus used during playback. */
 export class StageRecording {
@@ -22,6 +16,7 @@ export class StageRecording {
     player: AdvPlayer,
     options: StageVideoOptions & { autoAdvance?: boolean; burnSubtitles?: boolean },
   ): Promise<StageRecording> {
+    const { beginAudioEncoding, beginFrameEncoding, beginStreamEncoding } = await import("./StageEncoding");
     const capture = options.container === "wav" ? undefined : player.SceneRoot.createVideoCapture?.(options);
     if (options.container !== "wav" && !capture) throw new Error("Video recording unavailable");
     try {

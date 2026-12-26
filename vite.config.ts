@@ -11,13 +11,26 @@ export default defineConfig({
   // This package is consumed from other applications. Asset URLs must remain
   // relative to the emitted module instead of resolving against a host's root.
   base: "./",
-  plugins: [vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith("md-") } } })],
+  plugins: [
+    vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith("md-") } } }),
+    {
+      name: "vega-external-wasm",
+      enforce: "pre",
+      transform(code, id) {
+        if (id.endsWith("/generated/vega_wasm.js")) return code.replace("vega_wasm_bg.wasm", "vega_wasm_bg.wasm?no-inline");
+      },
+    },
+  ],
   build: {
     assetsInlineLimit: 0,
     cssCodeSplit: false,
     emptyOutDir: true,
-    rollupOptions: {
-      input: {
+    // Leave dynamic imports to the consuming application. A preloaded library
+    // would otherwise get a second preload wrapper when bundled by Vite.
+    lib: {
+      formats: ["es"],
+      cssFileName: "styles",
+      entry: {
         index: source("index.ts"),
         audio: source("audio-entry.ts"),
         encoding: source("encoding-entry.ts"),
@@ -37,6 +50,8 @@ export default defineConfig({
         "vue-player": source("vue-player-entry.ts"),
         "vue-text": source("vue-text-entry.ts"),
       },
+    },
+    rollupOptions: {
       external: [
         /^@haneoka\/vega-protocol(?:\/|$)/,
         /^@lucide\/vue(?:\/|$)/,
