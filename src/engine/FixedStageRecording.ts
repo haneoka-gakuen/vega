@@ -10,6 +10,17 @@ import { stagePainter, stageSubtitleText } from "./SubtitleOverlay";
 type FrameSurface = ReturnType<NonNullable<StorySceneBackend["createFrameCapture"]>>;
 type FrameProgress = (frame: number, seconds: number, phase: "render" | "mix") => void;
 
+/** A host can consume composited frames outside the player thread. Returning
+ * undefined selects the built-in encoder before the first frame is rendered. */
+export interface FixedStageOutput extends FixedStageEncoder {
+  addAudio?(samples: AudioBuffer, time: number): Promise<void>;
+}
+export type FixedStageOutputFactory = (
+  canvas: HTMLCanvasElement,
+  options: StageVideoOptions,
+  paint: ReturnType<typeof stagePainter>,
+) => Promise<FixedStageOutput | undefined>;
+
 /** Renders and encodes each output frame under backpressure from the encoder. */
 export class FixedStageRecording {
   private readonly controller = new AbortController();
@@ -17,7 +28,7 @@ export class FixedStageRecording {
   private readonly clock = new StageFrameClock(this.controller.signal);
   private readonly cues: { text: string; start: number; end: number }[] = [];
   private surface?: FrameSurface;
-  private encoder?: FixedStageEncoder;
+  private encoder?: FixedStageOutput;
   private audio?: OfflineStageAudio;
   private rendered?: Promise<void>;
   private result?: Blob;
@@ -35,9 +46,9 @@ export class FixedStageRecording {
     player: AdvPlayer,
     options: StageVideoOptions & { burnSubtitles?: boolean },
     progress: FrameProgress,
+    createOutput?: FixedStageOutputFactory,
   ): Promise<FixedStageRecording> {
     if (!player.SceneRoot.createFrameCapture) throw new Error("Fixed-frame export is unavailable in this renderer");
-    const { beginFixedStageEncoding } = await import("./StageEncoding");
     const recording = new FixedStageRecording(player, options, progress);
     try {
       recording.surface = player.SceneRoot.createFrameCapture(options, {
@@ -48,11 +59,13 @@ export class FixedStageRecording {
           delaySeconds(seconds, signal ?? recording.controller.signal, recording.clock.scheduleDelay),
         playVideoAudio: (source, offset, rate) => recording.audio?.playVideo(source, offset, rate) ?? (() => {}),
       });
-      recording.encoder = await beginFixedStageEncoding(
-        recording.surface.canvas,
-        options,
-        stagePainter(player, options.burnSubtitles),
-      );
+      const { canvas } = recording.surface;
+      const paint = stagePainter(player, options.burnSubtitles);
+      recording.encoder = await createOutput?.(canvas, options, paint);
+      if (!recording.encoder) {
+        const { beginFixedStageEncoding } = await import("./StageEncoding");
+        recording.encoder = await beginFixedStageEncoding(canvas, options, paint);
+      }
       return recording;
     } catch (error) {
       await recording.dispose();
@@ -164,10 +177,21 @@ export class FixedStageRecording {
         this.progress(this.frames, duration, "mix");
         const signal = this.finalization.signal;
         signal.throwIfAborted();
-        const audio =
-          this.options.container === "gif" || this.options.container === "apng"
-            ? undefined
-            : await this.audio?.render(duration, signal, this.options.range?.start);
+        let audio: AudioBuffer | undefined;
+        if (this.audio && this.options.container !== "gif" && this.options.container !== "apng") {
+          const start = this.options.range?.start ?? 0;
+          if (this.encoder.addAudio) {
+            // Offsets stay in authored time. Only the outgoing sample timestamps start at zero.
+            const windowSeconds = 8;
+            for (let offset = 0; offset < duration; offset += windowSeconds) {
+              const length = Math.min(windowSeconds, duration - offset);
+              const samples = await this.audio.render(length, signal, start + offset);
+              signal.throwIfAborted();
+              await this.encoder.addAudio(samples, offset);
+              signal.throwIfAborted();
+            }
+          } else audio = await this.audio.render(duration, signal, start);
+        }
         signal.throwIfAborted();
         const result = await this.encoder.finish(duration, audio);
         signal.throwIfAborted();
